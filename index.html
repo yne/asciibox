@@ -1,0 +1,617 @@
+/*
+<style>
+	body {
+		font-size: 0;
+		margin: 0;
+		height: 100vh;
+		display: flex;
+		flex-direction: column
+	}
+
+	body>* {
+		font: 16px/20px monospace
+	}
+
+	#ed {
+		position: relative;
+		flex: 1;
+		margin: 0;
+		overflow: auto;
+		user-select: none;
+		outline: 0;
+		cursor: crosshair
+	}
+
+	#caret {
+		position: absolute;
+		width: 1ch;
+		height: 20px;
+		background: currentColor;
+		animation: b 1s steps(1) infinite
+	}
+
+	@keyframes b {
+		50% {
+			opacity: .5
+		}
+	}
+</style>
+<nav>
+	<button id=opn>open</button><button id=save>save</button><button id=cp>copy</button><button id=undo>undo</button>
+	<input id=f type=file hidden><span id=st></span>
+</nav>
+<pre id=ed tabindex=0 draggable=true><div id=caret></div><span id=out></span></pre>
+<script type=module>//*/
+	const { parse, draw, route, cells } = (() => {
+		// libasciibox.mjs - headless ASCII diagram lib (parse / draw / route)
+		//
+		// Format
+		//   box   : closed rectangle of + - |, may be nested; inner text is free
+		//   link  : path of - and | , 'o' at each elbow, head char v > < ^ ; the tail touches
+		//           a box border, the head touches another one and points at it.
+		//           Crossings: '|' is drawn over '-'.
+		//
+		// Coord  = {row, col}
+		// parse  -> {boxes:[{range:[topLeft,bottomRight], text}], links:[{coords, head}], errors:[{reason, at}]}
+		//           link.coords = vertices only: tail cell, elbow cells..., head cell
+		// draw   : inverse of parse
+
+		const DIR = { '>': [0, 1], '<': [0, -1], v: [1, 0], '^': [-1, 0] };
+		const HEAD = { '0,1': '>', '0,-1': '<', '1,0': 'v', '-1,0': '^' };
+		const K = (r, c) => r + ',' + c;
+		const isH = (a, b) => a.row === b.row;
+
+		// every cell of a link (tail..head), vertices included
+		function cells(link) {
+			const out = [], c = link.coords;
+			if (c.length === 1) return [{ ...c[0] }];
+			for (let i = 1; i < c.length; i++) {
+				const a = c[i - 1], b = c[i];
+				const dr = Math.sign(b.row - a.row), dc = Math.sign(b.col - a.col);
+				for (let r = a.row, k = a.col; ; r += dr, k += dc) {
+					if (!(i > 1 && r === a.row && k === a.col)) out.push({ row: r, col: k });
+					if (r === b.row && k === b.col) break;
+				}
+			}
+			return out;
+		}
+
+		const perimeter = (b, r, c) => {
+			const [t, z] = b.range;
+			return r >= t.row && r <= z.row && c >= t.col && c <= z.col &&
+				(r === t.row || r === z.row || c === t.col || c === z.col);
+		};
+		const inRect = (b, r, c) => r >= b.range[0].row && r <= b.range[1].row && c >= b.range[0].col && c <= b.range[1].col;
+		const within = (o, b) => o.range[0].row > b.range[0].row && o.range[0].col > b.range[0].col &&
+			o.range[1].row < b.range[1].row && o.range[1].col < b.range[1].col;
+
+		function parse(ascii) {
+			const rows = ascii.replace(/\r/g, '').split('\n'), errors = [], boxes = [], links = [];
+			const g = (r, c) => rows[r]?.[c] ?? ' ';
+			const err = (reason, row, col) => errors.push({ reason, at: { row, col } });
+			const border = new Set();
+
+			// ---- boxes: first closing rectangle for each unclaimed '+' (row-major) ----
+			const findBox = (r, c) => {
+				for (let c2 = c + 1; '-+'.includes(g(r, c2)); c2++) {
+					if (g(r, c2) !== '+' || c2 - c < 2) continue;
+					for (let r2 = r + 1; ; r2++) {
+						const a = g(r2, c), b = g(r2, c2);
+						if (a === '|' && b === '|') continue;
+						if (a === '+' && b === '+' && r2 - r >= 2 &&
+							[...Array(c2 - c - 1)].every((_, i) => '-+'.includes(g(r2, c + 1 + i))))
+							return { range: [{ row: r, col: c }, { row: r2, col: c2 }], text: '' };
+						break;
+					}
+				}
+			};
+			rows.forEach((line, r) => {
+				for (let c = 0; c < line.length; c++) {
+					if (line[c] !== '+' || border.has(K(r, c))) continue;
+					const b = findBox(r, c);
+					if (!b) continue;
+					const [t, z] = b.range, cs = [];
+					for (let y = t.row; y <= z.row; y++)
+						for (let x = t.col; x <= z.col; x++)
+							if (y === t.row || y === z.row || x === t.col || x === z.col) cs.push(K(y, x));
+					if (cs.some(k => border.has(k))) { err('boxes overlap', r, c); continue; }
+					cs.forEach(k => border.add(k));
+					boxes.push(b);
+				}
+			});
+
+			// ---- links: walk backwards from every head that points at a border ----
+			const aligned = (r, c, d) => (d[0] === 0 ? '|+' : '-+').includes(g(r, c));
+			const trace = (r, c, d) => {
+				const vs = [{ row: r, col: c }];
+				let cur = [r, c], bd = [-d[0], -d[1]], steps = 0;
+				while (steps++ < 100000) {
+					const nr = cur[0] + bd[0], nc = cur[1] + bd[1], ch = g(nr, nc), hor = bd[0] === 0;
+					if (border.has(K(nr, nc))) {
+						if (!aligned(nr, nc, bd)) return { steps };
+						const last = vs[vs.length - 1];
+						if (last.row !== cur[0] || last.col !== cur[1]) vs.push({ row: cur[0], col: cur[1] });
+						return { vs: vs.reverse(), steps };
+					}
+					if (ch === (hor ? '-' : '|') || (hor && ch === '|')) { cur = [nr, nc]; continue; }
+					if (ch === 'o') {
+						vs.push({ row: nr, col: nc });
+						cur = [nr, nc];
+						const ok = (p) => {
+							const q = g(cur[0] + p[0], cur[1] + p[1]);
+							return !border.has(K(cur[0] + p[0], cur[1] + p[1])) && (q === 'o' || q === (p[0] === 0 ? '-' : '|'));
+						};
+						const c2 = (hor ? [[1, 0], [-1, 0]] : [[0, 1], [0, -1]]).filter(ok);
+						if (c2.length !== 1) return { steps };
+						bd = c2[0];
+						continue;
+					}
+					return { steps };
+				}
+				return { steps };
+			};
+			const lc = new Set();
+			rows.forEach((line, r) => {
+				for (let c = 0; c < line.length; c++) {
+					const d = DIR[line[c]];
+					if (!d || border.has(K(r, c))) continue;
+					const ar = r + d[0], ac = c + d[1];
+					if (!border.has(K(ar, ac)) || !aligned(ar, ac, d)) continue;
+					const res = trace(r, c, d);
+					if (!res.vs) { if (res.steps > 1) err('link not attached to a box', r, c); continue; }
+					const link = { coords: res.vs, head: line[c] };
+					cells(link).forEach(p => lc.add(K(p.row, p.col)));
+					links.push(link);
+				}
+			});
+
+			// ---- inner text of each box (child boxes and links -> spaces) ----
+			boxes.forEach(b => {
+				const [t, z] = b.range, lines = [];
+				const kids = boxes.filter(o => o !== b && within(o, b));
+				for (let r = t.row + 1; r < z.row; r++) {
+					let s = '';
+					for (let c = t.col + 1; c < z.col; c++)
+						s += lc.has(K(r, c)) || kids.some(o => inRect(o, r, c)) ? ' ' : g(r, c);
+					lines.push(s.replace(/\s+$/, ''));
+				}
+				b.text = lines.join('\n').replace(/\s+$/, '');
+			});
+
+			// ---- anything left outside every box and every link is an error ----
+			rows.forEach((line, r) => {
+				for (let c = 0; c < line.length; c++)
+					if (line[c] !== ' ' && !lc.has(K(r, c)) && !boxes.some(b => inRect(b, r, c)))
+						err('unexpected character ' + JSON.stringify(line[c]), r, c);
+			});
+			return { boxes, links, errors };
+		}
+
+		function draw({ boxes, links }) {
+			const cv = [];
+			const put = (r, c, ch) => { if (r >= 0 && c >= 0) (cv[r] || (cv[r] = []))[c] = ch; };
+			const area = b => (b.range[1].row - b.range[0].row) * (b.range[1].col - b.range[0].col);
+			[...boxes].sort((a, b) => area(b) - area(a)).forEach(b => {
+				const [t, z] = b.range;
+				for (let c = t.col; c <= z.col; c++) { put(t.row, c, '-'); put(z.row, c, '-'); }
+				for (let r = t.row; r <= z.row; r++) { put(r, t.col, '|'); put(r, z.col, '|'); }
+				for (const [r, c] of [[t.row, t.col], [t.row, z.col], [z.row, t.col], [z.row, z.col]]) put(r, c, '+');
+				(b.text || '').split('\n').forEach((line, i) => {
+					for (let j = 0; j < line.length; j++)
+						if (line[j] !== ' ' && t.row + 1 + i < z.row && t.col + 1 + j < z.col) put(t.row + 1 + i, t.col + 1 + j, line[j]);
+				});
+			});
+			const segs = links.flatMap(l => l.coords.slice(1).map((p, i) => [l.coords[i], p]));
+			for (const [a, b] of segs) if (isH(a, b)) for (let c = Math.min(a.col, b.col); c <= Math.max(a.col, b.col); c++) put(a.row, c, '-');
+			for (const [a, b] of segs) if (!isH(a, b)) for (let r = Math.min(a.row, b.row); r <= Math.max(a.row, b.row); r++) put(r, a.col, '|');
+			for (const l of links) {
+				l.coords.slice(1, -1).forEach(p => put(p.row, p.col, 'o'));
+				const h = l.coords[l.coords.length - 1];
+				put(h.row, h.col, l.head);
+			}
+			return Array.from(cv, r => Array.from(r || [], ch => ch || ' ').join('').replace(/\s+$/, '')).join('\n');
+		}
+
+		// route(model, a, b): new link from border cell a (source box) to border cell b (target box)
+		// a,b must be non-corner border cells. Returns {coords, head} or null.
+		// Orthogonal path, fewest turns then shortest, may cross other links, never enters other boxes.
+		function route(m, a, b) {
+			const side = p => {
+				for (const bx of m.boxes) {
+					const [t, z] = bx.range, onH = p.col > t.col && p.col < z.col, onV = p.row > t.row && p.row < z.row;
+					if (p.row === t.row && onH) return [-1, 0];
+					if (p.row === z.row && onH) return [1, 0];
+					if (p.col === t.col && onV) return [0, -1];
+					if (p.col === z.col && onV) return [0, 1];
+				}
+				return null;
+			};
+			const da = side(a), db = side(b);
+			if (!da || !db) return null;
+			const t = { row: a.row + da[0], col: a.col + da[1] }, h = { row: b.row + db[0], col: b.col + db[1] };
+			const dh = [-db[0], -db[1]], headCh = HEAD[dh.join()];
+			const owner = (r, c) => {
+				let best = -1, ba = Infinity;
+				m.boxes.forEach((bx, i) => {
+					const [p, q] = bx.range;
+					if (r > p.row && r < q.row && c > p.col && c < q.col) {
+						const ar = (q.row - p.row) * (q.col - p.col);
+						if (ar < ba) { ba = ar; best = i; }
+					}
+				});
+				return best;
+			};
+			const region = owner(t.row, t.col);
+			if (owner(h.row, h.col) !== region) return null;
+			if (t.row === h.row && t.col === h.col)
+				return da[0] === dh[0] && da[1] === dh[1] ? { coords: [h], head: headCh } : null;
+
+			const occ = new Map(); // cell -> 'h' | 'v' | 'x'
+			for (const l of m.links) {
+				const n = l.coords.length;
+				cells(l).forEach(p => occ.set(K(p.row, p.col), 'x'));
+				for (let i = 1; i < n; i++) {
+					const p = l.coords[i - 1], q = l.coords[i], hz = isH(p, q);
+					cells({ coords: [p, q] }).forEach(x => {
+						if (!l.coords.some(v => v.row === x.row && v.col === x.col)) occ.set(K(x.row, x.col), hz ? 'h' : 'v');
+					});
+				}
+			}
+			let maxR = 0, maxC = 0;
+			m.boxes.forEach(bx => { maxR = Math.max(maxR, bx.range[1].row); maxC = Math.max(maxC, bx.range[1].col); });
+			m.links.forEach(l => l.coords.forEach(p => { maxR = Math.max(maxR, p.row); maxC = Math.max(maxC, p.col); }));
+			maxR += 3; maxC += 3;
+
+			const heap = [];
+			const push = x => {
+				heap.push(x);
+				for (let i = heap.length - 1; i > 0;) {
+					const p = (i - 1) >> 1;
+					if (heap[p][0] <= heap[i][0]) break;
+					[heap[p], heap[i]] = [heap[i], heap[p]]; i = p;
+				}
+			};
+			const pop = () => {
+				const top = heap[0], last = heap.pop();
+				if (heap.length) {
+					heap[0] = last;
+					for (let i = 0; ;) {
+						const l = 2 * i + 1, r = l + 1; let mi = i;
+						if (l < heap.length && heap[l][0] < heap[mi][0]) mi = l;
+						if (r < heap.length && heap[r][0] < heap[mi][0]) mi = r;
+						if (mi === i) break;
+						[heap[mi], heap[i]] = [heap[i], heap[mi]]; i = mi;
+					}
+				}
+				return top;
+			};
+			const sk = (r, c, d) => r + ',' + c + ',' + d[0] + ',' + d[1];
+			const best = new Map(), prev = new Map();
+			const start = sk(t.row, t.col, da);
+			best.set(start, 0);
+			push([0, t.row, t.col, da]);
+			const dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];
+			let goal = null;
+			while (heap.length) {
+				const [cost, r, c, d] = pop();
+				const key = sk(r, c, d);
+				if (cost > best.get(key)) continue;
+				if (r === h.row && c === h.col) { goal = key; break; }
+				const atStart = r === t.row && c === t.col, here = occ.get(K(r, c));
+				for (const d2 of dirs) {
+					if (d2[0] === -d[0] && d2[1] === -d[1]) continue;
+					const turn = d2[0] !== d[0] || d2[1] !== d[1];
+					if (turn && (atStart || here)) continue;
+					const nr = r + d2[0], nc = c + d2[1];
+					if (nr < 0 || nc < 0 || nr > maxR || nc > maxC) continue;
+					if (nr === t.row && nc === t.col) continue;
+					if (m.boxes.some(bx => perimeter(bx, nr, nc)) || owner(nr, nc) !== region) continue;
+					const isHead = nr === h.row && nc === h.col;
+					if (isHead && (d2[0] !== dh[0] || d2[1] !== dh[1])) continue;
+					const o = occ.get(K(nr, nc));
+					if (o && (isHead || o === 'x' || (o === 'h') !== (d2[0] !== 0))) continue;
+					// keep clear of other links (their elbows would make the text ambiguous), except straight crossings
+					if (!o && dirs.some(e => {
+						const ar = nr + e[0], ac = nc + e[1], oo = occ.get(K(ar, ac));
+						if (!oo || (ar === r && ac === c)) return false;
+						return !(ar === nr + d2[0] && ac === nc + d2[1] && oo !== 'x' && (oo === 'h') === (d2[0] !== 0));
+					})) continue;
+					const nk = sk(nr, nc, d2), nc2 = cost + 1 + (turn ? 8 : 0);
+					if (best.has(nk) && best.get(nk) <= nc2) continue;
+					best.set(nk, nc2); prev.set(nk, key);
+					push([nc2, nr, nc, d2]);
+				}
+			}
+			if (!goal) return null;
+			const path = [];
+			for (let k = goal; k; k = prev.get(k)) {
+				const [r, c, dr, dc] = k.split(',').map(Number);
+				path.unshift({ row: r, col: c, d: [dr, dc] });
+			}
+			const coords = [{ row: path[0].row, col: path[0].col }];
+			for (let i = 1; i < path.length - 1; i++)
+				if (path[i + 1].d[0] !== path[i].d[0] || path[i + 1].d[1] !== path[i].d[1])
+					coords.push({ row: path[i].row, col: path[i].col });
+			coords.push({ row: h.row, col: h.col });
+			return { coords, head: headCh };
+		}
+		return { parse, draw, route, cells }
+	})()
+
+	if ("scriptArgs" in globalThis) {
+		// asciibox-cli.mjs - QuickJS wrapper around libasciibox
+		//   qjs asciibox-cli.mjs parse [file]   ascii -> JSON {boxes,links,errors}   (exit 1 if errors)
+		//   qjs asciibox-cli.mjs draw  [file]   JSON {boxes,links} -> ascii
+		//   qjs asciibox-cli.mjs fmt   [file]   ascii -> parse -> draw (normalise)   (exit 1 if errors)
+		//   qjs asciibox-cli.mjs check [file]   print errors only                    (exit 1 if errors)
+		// no file (or "-") reads stdin.
+		//import { parse, draw } from './libasciibox.mjs'
+		const std = await import('std');
+		const die = (msg, code = 1) => { std.err.puts(msg + '\n'); std.exit(code) }
+		const [cmd, file] = scriptArgs.slice(1)
+		const usage = 'usage: qjs asciibox-cli.mjs parse|draw|fmt|check [file]'
+		if (!cmd) die(usage, 2)
+		const input = !file || file === '-' ? std.in.readAsString() : std.loadFile(file)
+		const errs = e => e.map(x => `${x.at.row + 1}:${x.at.col + 1}: ${x.reason}`).join('\n')
+
+		if (input === null) die(`cannot read ${file}`, 2)
+
+		if (cmd == 'parse') {
+			const m = parse(input)
+			std.out.puts(JSON.stringify(m, null, 1) + '\n')
+			if (m.errors.length) die(errs(m.errors))
+		} else if (cmd == 'draw') {
+			let m
+			try { m = JSON.parse(input) } catch (e) { die('invalid JSON: ' + e.message, 2) }
+			std.out.puts(draw({ boxes: m.boxes || [], links: m.links || [] }) + '\n')
+		} else if (cmd == 'fmt') {
+			const m = parse(input)
+			if (m.errors.length) die(errs(m.errors))
+			std.out.puts(draw(m) + '\n')
+		} else if (cmd == 'check') {
+			const m = parse(input)
+			if (m.errors.length) die(errs(m.errors))
+		} else die(usage, 2)
+		die("", 0)
+	}
+
+	const LH = 20, D = { '>': [0, 1], '<': [0, -1], v: [1, 0], '^': [-1, 0] }
+	let text = `
++-------+      +-------+
+| Hello |----->| World |
++-------+      +-------+
+
+`
+	let M = parse(text), cur = { row: 1, col: 3 }, hist = [], op = null
+
+	// ---- geometry helpers ----
+	const probe = document.createElement('span'); probe.textContent = 'M'.repeat(10); ed.append(probe)
+	const CW = probe.getBoundingClientRect().width / 10; probe.remove()
+	const cellAt = e => {
+		const r = ed.getBoundingClientRect()
+		return { row: Math.max(0, Math.floor((e.clientY - r.top + ed.scrollTop) / LH)), col: Math.max(0, Math.floor((e.clientX - r.left + ed.scrollLeft) / CW)) }
+	}
+	const onEdge = (b, p) => {
+		const [t, z] = b.range
+		return p.row >= t.row && p.row <= z.row && p.col >= t.col && p.col <= z.col &&
+			(p.row === t.row || p.row === z.row || p.col === t.col || p.col === z.col)
+	}
+	const hit = p => {
+		const i = M.boxes.findIndex(b => onEdge(b, p)); if (i < 0) return null
+		const [t, z] = M.boxes[i].range, er = p.row === t.row || p.row === z.row, ec = p.col === t.col || p.col === z.col
+		return { i, corner: er && ec, top: p.row === t.row, t, z }
+	}
+	const area = b => (b.range[1].row - b.range[0].row) * (b.range[1].col - b.range[0].col)
+	const innermost = p => M.boxes.filter(b => p.row > b.range[0].row && p.row < b.range[1].row && p.col > b.range[0].col && p.col < b.range[1].col)
+		.sort((a, b) => area(a) - area(b))[0]
+	const within = (o, b) => o.range[0].row > b.range[0].row && o.range[0].col > b.range[0].col && o.range[1].row < b.range[1].row && o.range[1].col < b.range[1].col
+
+	// segment of a link under p (elbow cells excluded); moving an end segment slides the link along its box border
+	const segAt = p => {
+		for (const [li, l] of M.links.entries()) {
+			const c = l.coords
+			if (c.slice(1, -1).some(v => v.row === p.row && v.col === p.col)) continue
+			for (let s = 1; s < c.length; s++) {
+				const a = c[s - 1], b = c[s], horiz = a.row === b.row
+				const on = horiz ? p.row === a.row && p.col >= Math.min(a.col, b.col) && p.col <= Math.max(a.col, b.col)
+					: p.col === a.col && p.row >= Math.min(a.row, b.row) && p.row <= Math.max(a.row, b.row)
+				if (on) return { li, s, horiz }
+			}
+		} return null
+	}
+
+	// an elbow ('o') of a link under p
+	const elbowAt = p => {
+		for (const [li, l] of M.links.entries()) {
+			const v = l.coords.findIndex((q, i) => i > 0 && i < l.coords.length - 1 && q.row === p.row && q.col === p.col)
+			if (v > 0) return { li, v }
+		} return null
+	}
+	const pick = p => {
+		const e = elbowAt(p), s = e || segAt(p)
+		return !s ? null : e ? { k: 'elbow', ...e, from: p } : { k: 'seg', ...s, from: p }
+	}
+
+	// ---- links remember where they leave/enter a box, and are re-routed when a box changes ----
+	const ends = (m, l) => {
+		const c = l.coords, n = c.length, d = D[l.head]
+		const t = n > 1 ? [Math.sign(c[1].row - c[0].row), Math.sign(c[1].col - c[0].col)] : d
+		return [{ row: c[0].row - t[0], col: c[0].col - t[1] }, { row: c[n - 1].row + d[0], col: c[n - 1].col + d[1] }].map(p => {
+			const i = m.boxes.findIndex(b => onEdge(b, p)), [T, Z] = m.boxes[i].range
+			return { i, side: p.row === T.row ? 't' : p.row === Z.row ? 'b' : p.col === T.col ? 'l' : 'r', off: [p.row - T.row, p.col - T.col] }
+		})
+	}
+	const place = (b, a) => {
+		const [T, Z] = b.range, cl = (v, lo, hi) => Math.max(lo + 1, Math.min(hi - 1, v))
+		return a.side === 't' ? { row: T.row, col: cl(T.col + a.off[1], T.col, Z.col) }
+			: a.side === 'b' ? { row: Z.row, col: cl(T.col + a.off[1], T.col, Z.col) }
+				: a.side === 'l' ? { row: cl(T.row + a.off[0], T.row, Z.row), col: T.col }
+					: { row: cl(T.row + a.off[0], T.row, Z.row), col: Z.col }
+	}
+	function rewire(m, E, changed, delta) {
+		const keep = [], redo = []
+		m.links.forEach((l, k) => {
+			const [a, b] = E[k]
+			if (!changed.has(a.i) && !changed.has(b.i)) keep.push(l)
+			else if (delta && changed.has(a.i) && changed.has(b.i))
+				keep.push({ ...l, coords: l.coords.map(c => ({ row: c.row + delta[0], col: c.col + delta[1] })) })
+			else redo.push([a, b])
+		})
+		m.links = keep
+		for (const [a, b] of redo) { const r = route(m, place(m.boxes[a.i], a), place(m.boxes[b.i], b)); if (r) m.links.push(r) }
+	}
+
+	// nearest non-corner border cell within 1 cell of p (so dropping close to a border is enough)
+	function snap(m, p) {
+		let best = p, bd = 2
+		for (const b of m.boxes) {
+			const [t, z] = b.range
+			for (let r = t.row; r <= z.row; r++) for (let c = t.col; c <= z.col; c++) {
+				if (!(r === t.row || r === z.row || c === t.col || c === z.col)) continue
+				if ((r === t.row || r === z.row) && (c === t.col || c === z.col)) continue
+				const d = Math.abs(r - p.row) + Math.abs(c - p.col); if (d < bd) { bd = d; best = { row: r, col: c } }
+			}
+		}
+		return best
+	}
+
+	// ---- a drag (op) + the pointer cell give a candidate model, or null ----
+	function apply(op, p) {
+		const m = structuredClone(M)
+		if (op.k === 'rect') {
+			const a = op.anchor, t = { row: Math.min(a.row, p.row), col: Math.min(a.col, p.col) }, z = { row: Math.max(a.row, p.row), col: Math.max(a.col, p.col) }
+			if (z.row - t.row < 2 || z.col - t.col < 2) return null
+			if (op.i < 0) m.boxes.push({ range: [t, z], text: '' })
+			else { const E = m.links.map(l => ends(m, l)); m.boxes[op.i].range = [t, z]; rewire(m, E, new Set([op.i])) }
+		} else if (op.k === 'move') {
+			const dr = p.row - op.from.row, dc = p.col - op.from.col, b = m.boxes[op.i], E = m.links.map(l => ends(m, l))
+			const ids = new Set(m.boxes.flatMap((o, j) => j === op.i || within(o, b) ? [j] : []))
+			ids.forEach(j => m.boxes[j].range = m.boxes[j].range.map(c => ({ row: c.row + dr, col: c.col + dc })))
+			if (m.boxes.some(o => o.range[0].row < 0 || o.range[0].col < 0)) return null
+			rewire(m, E, ids, [dr, dc])
+		} else if (op.k === 'seg' || op.k === 'elbow') {
+			// a segment shifts perpendicular to itself (| sideways, - up/down); an elbow shifts both of its segments
+			const c = m.links[op.li].coords, dr = p.row - op.from.row, dc = p.col - op.from.col
+			const sh = op.k === 'seg' ? [[op.s - 1, op.s]] : [[op.v - 1, op.v], [op.v, op.v + 1]]
+			const hs = sh.map(([i, j]) => c[i].row === c[j].row)
+			sh.forEach(([i, j], n) => { const ax = hs[n] ? 'row' : 'col', d = hs[n] ? dr : dc; c[i][ax] += d; c[j][ax] += d })
+			const q = parse(draw(m)), key = x => x.links.map(k => JSON.stringify(k.coords) + k.head).sort().join()
+			if (q.errors.length > M.errors.length || key(q) !== key(m)) return null // would collide / fold: refuse
+		} else if (op.k === 'link') {
+			const r = route(m, op.from, snap(m, p)); if (!r) return null
+			m.links.push(r)
+		}
+		// never offer an invalid state: no new errors, and nothing may merge or vanish when read back
+		const q = parse(draw(m))
+		if (q.errors.length > M.errors.length || q.boxes.length !== m.boxes.length || q.links.length !== m.links.length) return null
+		return m
+	}
+
+	// ---- model <-> text <-> screen ----
+	function render(t = text) {
+		out.textContent = t + '\n'
+		caret.style.top = cur.row * LH + 'px'; caret.style.left = cur.col * CW + 'px'
+		st.textContent = M.errors.length ? `${M.errors.length} error(s): ${M.errors[0].reason} at ${M.errors[0].at.row},${M.errors[0].at.col}` : ''
+	}
+	function setText(t, push = true) { if (push) hist.push(text); text = t; M = parse(t); render() }
+	function commit(m) {
+		const t = draw(m), p = parse(t)
+		if (p.errors.length > M.errors.length || p.boxes.length !== m.boxes.length || p.links.length !== m.links.length) { st.textContent = 'rejected: ' + (p.errors[0]?.reason || 'overlap'); return setTimeout(render, 900) }
+		setText(t)
+	}
+	const load = s => setText(s.replace(/\r/g, '').replace(/\s+$/, ''))
+
+	// ---- native drag and drop: dragstart picks the operation, dragover previews, drop commits ----
+	let down = null, lastOk = null // lastOk: last valid candidate seen while dragging
+	// cursor announces what a drag from here would do
+	ed.onmousemove = e => {
+		const p = cellAt(e), h = hit(p)
+		ed.style.cursor = !h ? (o => !o ? 'crosshair' : o.k === 'elbow' ? 'move' : o.horiz ? 'row-resize' : 'col-resize')(pick(p))
+			: h.corner ? ((p.row === h.t.row) === (p.col === h.t.col) ? 'nwse-resize' : 'nesw-resize')
+				: h.top ? 'move' : 'alias'
+	}
+	const blank = new Image(); blank.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' // 1px transparent, preloaded
+	ed.onmousedown = e => { down = cellAt(e) }
+	ed.ondragstart = e => {
+		lastOk = null;
+		e.dataTransfer.effectAllowed = 'all'; e.dataTransfer.setDragImage(blank, 0, 0); e.dataTransfer.setData('text/plain', '')
+		const p = down || cellAt(e), h = hit(p)
+		op = !h ? pick(p) || { k: 'rect', i: -1, anchor: p }
+			: h.corner ? { k: 'rect', i: h.i, anchor: { row: p.row === h.t.row ? h.z.row : h.t.row, col: p.col === h.t.col ? h.z.col : h.t.col } }
+				: h.top ? { k: 'move', i: h.i, from: p }
+					: { k: 'link', from: p }
+	}
+	// listen on the whole page: releasing over the toolbar or past the editor edge must still end the drag
+	document.ondragover = e => {
+		e.preventDefault(); if (!op) return
+		e.dataTransfer.dropEffect = op.k === 'link' ? 'link' : op.k === 'move' || op.k === 'seg' || op.k === 'elbow' ? 'move' : 'copy'
+		lastOk = apply(op, cellAt(e)) || lastOk
+		render(lastOk ? draw(lastOk) : text)
+	}
+	document.ondrop = e => {
+		e.preventDefault()
+		const f = e.dataTransfer.files[0]; if (f) return f.text().then(load)
+		// overshoot (fast mouse) may land on an invalid cell: fall back to the last valid candidate
+		const m = op && (apply(op, cellAt(e)) || lastOk); op = lastOk = null
+		m ? commit(m) : render()
+	}
+	ed.ondragend = () => { op = lastOk = null; render() }
+
+	// ---- cursor and text editing ----
+	ed.onclick = e => { cur = cellAt(e); ed.focus(); render() }
+	ed.onkeydown = e => {
+		const mv = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key]
+		const b = innermost(cur), setCh = (p, ch) => {
+			const bx = innermost(p); if (!bx) return false
+			const lines = bx.text.split('\n'), i = p.row - bx.range[0].row - 1, j = p.col - bx.range[0].col - 1
+			while (lines.length <= i) lines.push('')
+			lines[i] = lines[i].padEnd(j + 1).slice(0, j) + ch + lines[i].slice(j + 1)
+			const m = structuredClone(M); m.boxes[M.boxes.indexOf(bx)].text = lines.join('\n'); commit(m); return true
+		}
+		if (mv) { cur = { row: Math.max(0, cur.row + mv[0]), col: Math.max(0, cur.col + mv[1]) }; render() }
+		else if (e.key === 'Enter' && b) { cur = { row: cur.row + 1, col: b.range[0].col + 1 }; render() }
+		else if (e.key === 'Backspace') { cur = { ...cur, col: Math.max(0, cur.col - 1) }; setCh(cur, ' '); render() }
+		else if (e.key === 'Delete') del()
+		else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && b) { if (setCh(cur, e.key)) cur = { ...cur, col: cur.col + 1 }; render() }
+		else if ((e.ctrlKey || e.metaKey) && e.key === 'z') return undo.onclick()
+		else if ((e.ctrlKey || e.metaKey) && e.key === 'p') navigator.clipboard.readText().then(paste, () => st.textContent = 'clipboard unavailable')
+		else return
+		e.preventDefault()
+	}
+	function del() {
+		const m = structuredClone(M), i = m.boxes.findIndex(b => onEdge(b, cur))
+		if (i >= 0) {
+			const E = m.links.map(l => ends(m, l)), b = m.boxes[i], kids = m.boxes.filter(o => o !== b && within(o, b))
+			const all = kids.length && confirm(`Delete the ${kids.length} contained box(es) too?\nOK = delete them, Cancel = keep them`)
+			const gone = new Set([b, ...(all ? kids : [])])
+			m.links = m.links.filter((l, k) => !E[k].some(x => gone.has(m.boxes[x.i])))
+			m.boxes = m.boxes.filter(o => !gone.has(o))
+			return commit(m)
+		}
+		const k = m.links.findIndex(l => cells(l).some(c => c.row === cur.row && c.col === cur.col))
+		if (k >= 0) { m.links.splice(k, 1); commit(m) }
+	}
+
+	// ---- clipboard: copy the diagram text; paste a diagram with its top-left at the cursor ----
+	function paste(t) {
+		const c = parse(t)
+		if (c.errors.length || !c.boxes.length) { st.textContent = 'clipboard is not a valid diagram'; return }
+		const pts = [...c.boxes.flatMap(b => b.range), ...c.links.flatMap(l => l.coords)]
+		const dr = cur.row - Math.min(...pts.map(p => p.row)), dc = cur.col - Math.min(...pts.map(p => p.col))
+		const mv = p => ({ row: p.row + dr, col: p.col + dc }), m = structuredClone(M)
+		m.boxes.push(...c.boxes.map(b => ({ ...b, range: b.range.map(mv) })))
+		m.links.push(...c.links.map(l => ({ ...l, coords: l.coords.map(mv) })))
+		commit(m)
+	}
+	cp.onclick = () => navigator.clipboard.writeText(text + '\n').then(() => st.textContent = 'copied', () => st.textContent = 'clipboard unavailable')
+	document.onpaste = e => { e.preventDefault(); paste(e.clipboardData.getData('text')) }
+
+	// ---- file + history ----
+	undo.onclick = () => { if (hist.length) setText(hist.pop(), false) }
+	opn.onclick = () => f.click()
+	f.onchange = async () => { if (f.files[0]) load(await f.files[0].text()) }
+	save.onclick = () => Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text + '\n'])), download: 'diagram.txt' }).click()
+	render()
+	document.head.innerHTML+=(`<meta name=viewport content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="color-scheme" content="dark light">`)
+//</script>
