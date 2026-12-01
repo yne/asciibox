@@ -1,0 +1,32 @@
+{
+ "boxes": [
+  {
+   "range": [
+    {
+     "row": 0,
+     "col": 0
+    },
+    {
+     "row": 5,
+     "col": 18
+    }
+   ],
+   "text": " parent"
+  },
+  {
+   "range": [
+    {
+     "row": 2,
+     "col": 3
+    },
+    {
+     "row": 4,
+     "col": 9
+    }
+   ],
+   "text": " kid"
+  }
+ ],
+ "links": [],
+ "errors": []
+}
