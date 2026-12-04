@@ -1,4 +1,4 @@
-# ASCII box diagram editor
+# ASCII box diagram
 
 ## PREVIEW
 
@@ -20,8 +20,9 @@
 - links are made of `-` and `|` for they path, `o` for the elbows and `v` `>` `<` `^` for they head
 - boxes can be nested
 - links cannot cross boxes borders
+- text shall be inside a box
 
-## GUI USAGE
+## GUI EDITOR USAGE
 
 - create a box by draging on empty space
 - move a box by draging on the top border
@@ -32,7 +33,7 @@
 
 ## CLI USAGE
 
-The HTML page is also usable as commandline using [quickjs](https://github.com/bellard/quickjs)
+The GUI editor page is also usable as commandline using [quickjs](https://github.com/bellard/quickjs)
 
 ```bash
 qjs asciibox.html parse [file]   ascii -> JSON {boxes,links,errors}
