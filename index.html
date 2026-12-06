@@ -1,4 +1,11 @@
 /*
+<nav>
+	<button id=opn>open</button><button id=save>save</button><button id=cp>copy</button>
+	<button id=undo>undo</button><button id=flush>flush</button><button id=glyphs>glyphs</button>
+	<a href="https://github.com/yne/asciibox" target="_blank">git</a>
+	<input id=f type=file hidden><span id=st></span>
+</nav>
+<pre id=ed tabindex=0 draggable=true><div id=caret></div><span id=out></span></pre>
 <style>
 	body {
 		font-size: 0;
@@ -36,26 +43,20 @@
 		}
 	}
 </style>
-<nav>
-	<button id=opn>open</button><button id=save>save</button><button id=cp>copy</button><button id=undo>undo</button><button id=flush>flush</button>
-	<input id=f type=file hidden><span id=st></span>
-</nav>
-<pre id=ed tabindex=0 draggable=true><div id=caret></div><span id=out></span></pre>
 <script type=module>//*/
+	// libasciibox.mjs - headless ASCII diagram lib (parse / draw / route)
+	//
+	// Format
+	//   box   : closed rectangle of + - |, may be nested; inner text is free
+	//   link  : path of - and | , 'o' at each elbow, head char v > < ^ ; the tail touches
+	//           a box border, the head touches another one and points at it.
+	//           Crossings: '|' is drawn over '-'.
+	//
+	// Coord  = {row, col}
+	// parse  -> {boxes:[{range:[topLeft,bottomRight], text}], links:[{coords, head}], errors:[{reason, at}]}
+	//           link.coords = vertices only: tail cell, elbow cells..., head cell
+	// draw   : inverse of parse
 	const { parse, draw, route, cells } = (() => {
-		// libasciibox.mjs - headless ASCII diagram lib (parse / draw / route)
-		//
-		// Format
-		//   box   : closed rectangle of + - |, may be nested; inner text is free
-		//   link  : path of - and | , 'o' at each elbow, head char v > < ^ ; the tail touches
-		//           a box border, the head touches another one and points at it.
-		//           Crossings: '|' is drawn over '-'.
-		//
-		// Coord  = {row, col}
-		// parse  -> {boxes:[{range:[topLeft,bottomRight], text}], links:[{coords, head}], errors:[{reason, at}]}
-		//           link.coords = vertices only: tail cell, elbow cells..., head cell
-		// draw   : inverse of parse
-
 		const DIR = { '>': [0, 1], '<': [0, -1], v: [1, 0], '^': [-1, 0] };
 		const HEAD = { '0,1': '>', '0,-1': '<', '1,0': 'v', '-1,0': '^' };
 		const K = (r, c) => r + ',' + c;
@@ -340,14 +341,14 @@
 		return { parse, draw, route, cells }
 	})()
 
+	// asciibox-cli.mjs - QuickJS wrapper around libasciibox
+	//   qjs asciibox-cli.mjs parse [file]   ascii -> JSON {boxes,links,errors}   (exit 1 if errors)
+	//   qjs asciibox-cli.mjs draw  [file]   JSON {boxes,links} -> ascii
+	//   qjs asciibox-cli.mjs fmt   [file]   ascii -> parse -> draw (normalise)   (exit 1 if errors)
+	//   qjs asciibox-cli.mjs check [file]   print errors only                    (exit 1 if errors)
+	// no file (or "-") reads stdin.
+	//import { parse, draw } from './libasciibox.mjs'
 	if ("scriptArgs" in globalThis) {
-		// asciibox-cli.mjs - QuickJS wrapper around libasciibox
-		//   qjs asciibox-cli.mjs parse [file]   ascii -> JSON {boxes,links,errors}   (exit 1 if errors)
-		//   qjs asciibox-cli.mjs draw  [file]   JSON {boxes,links} -> ascii
-		//   qjs asciibox-cli.mjs fmt   [file]   ascii -> parse -> draw (normalise)   (exit 1 if errors)
-		//   qjs asciibox-cli.mjs check [file]   print errors only                    (exit 1 if errors)
-		// no file (or "-") reads stdin.
-		//import { parse, draw } from './libasciibox.mjs'
 		const std = await import('std');
 		const die = (msg, code = 1) => { std.err.puts(msg + '\n'); std.exit(code) }
 		const [cmd, file] = scriptArgs.slice(1)
@@ -374,13 +375,14 @@
 			const m = parse(input)
 			if (m.errors.length) die(errs(m.errors))
 		} else die(usage, 2)
-		die("", 0)
-	}
-
-	const LH = 20, D = { '>': [0, 1], '<': [0, -1], v: [1, 0], '^': [-1, 0] }
-	const KEY = 'asciibox.diagram'
-	const stored = (() => { try { return localStorage.getItem(KEY) } catch { return null } })() // null: never saved (or storage blocked)
-	let text = stored ?? `
+	} else if (typeof document == "object") { // loaded as webview 
+		if (typeof acquireVsCodeApi === "function") {
+			//TODO: loaded as vscode webview => use onMessage / postMessage
+		}
+		const LH = 20, D = { '>': [0, 1], '<': [0, -1], v: [1, 0], '^': [-1, 0] }
+		const KEY = 'asciibox.diagram'
+		const stored = (() => { try { return localStorage.getItem(KEY) } catch { return null } })() // null: never saved (or storage blocked)
+		let text = stored ?? `
 +-------------------------------+
 |       ASCIIBOX EDITOR         |
 |===============================|
@@ -395,301 +397,305 @@
 | [DELETE]: rm focused link/box |
 +-------------------------------+
 
-    +----------+    +-----+
-    | asciibox |--->| txt |
-    +----------+    +-----+
-       ^  ^  ^
-       |  |  |
-   o---o  |  o---o
-   |      |      |
- +---+  +---+  +---+
- |IDE|  |web|  |CLI|
- +---+  +---+  +---+
-
 `
-	let M = parse(text), cur = { row: 1, col: 3 }, hist = [], op = null
+		let M = parse(text), cur = { row: 1, col: 3 }, hist = [], op = null
 
-	// ---- geometry helpers ----
-	const probe = document.createElement('span'); probe.textContent = 'M'.repeat(10); ed.append(probe)
-	const CW = probe.getBoundingClientRect().width / 10; probe.remove()
-	const cellAt = e => {
-		const r = ed.getBoundingClientRect()
-		return { row: Math.max(0, Math.floor((e.clientY - r.top + ed.scrollTop) / LH)), col: Math.max(0, Math.floor((e.clientX - r.left + ed.scrollLeft) / CW)) }
-	}
-	const onEdge = (b, p) => {
-		const [t, z] = b.range
-		return p.row >= t.row && p.row <= z.row && p.col >= t.col && p.col <= z.col &&
-			(p.row === t.row || p.row === z.row || p.col === t.col || p.col === z.col)
-	}
-	const hit = p => {
-		const i = M.boxes.findIndex(b => onEdge(b, p)); if (i < 0) return null
-		const [t, z] = M.boxes[i].range, er = p.row === t.row || p.row === z.row, ec = p.col === t.col || p.col === z.col
-		return { i, corner: er && ec, top: p.row === t.row, t, z }
-	}
-	const area = b => (b.range[1].row - b.range[0].row) * (b.range[1].col - b.range[0].col)
-	const innermost = p => M.boxes.filter(b => p.row > b.range[0].row && p.row < b.range[1].row && p.col > b.range[0].col && p.col < b.range[1].col)
-		.sort((a, b) => area(a) - area(b))[0]
-	const within = (o, b) => o.range[0].row > b.range[0].row && o.range[0].col > b.range[0].col && o.range[1].row < b.range[1].row && o.range[1].col < b.range[1].col
-
-	// segment of a link under p (elbow cells excluded); moving an end segment slides the link along its box border
-	const segAt = p => {
-		for (const [li, l] of M.links.entries()) {
-			const c = l.coords
-			if (c.slice(1, -1).some(v => v.row === p.row && v.col === p.col)) continue
-			for (let s = 1; s < c.length; s++) {
-				const a = c[s - 1], b = c[s], horiz = a.row === b.row
-				const on = horiz ? p.row === a.row && p.col >= Math.min(a.col, b.col) && p.col <= Math.max(a.col, b.col)
-					: p.col === a.col && p.row >= Math.min(a.row, b.row) && p.row <= Math.max(a.row, b.row)
-				if (on) return { li, s, horiz }
-			}
-		} return null
-	}
-
-	// an elbow ('o') of a link under p
-	const elbowAt = p => {
-		for (const [li, l] of M.links.entries()) {
-			const v = l.coords.findIndex((q, i) => i > 0 && i < l.coords.length - 1 && q.row === p.row && q.col === p.col)
-			if (v > 0) return { li, v }
-		} return null
-	}
-	const pick = p => {
-		const e = elbowAt(p), s = e || segAt(p)
-		return !s ? null : e ? { k: 'elbow', ...e, from: p } : { k: 'seg', ...s, from: p }
-	}
-
-	// ---- links remember where they leave/enter a box, and are re-routed when a box changes ----
-	const ends = (m, l) => {
-		const c = l.coords, n = c.length, d = D[l.head]
-		const t = n > 1 ? [Math.sign(c[1].row - c[0].row), Math.sign(c[1].col - c[0].col)] : d
-		return [{ row: c[0].row - t[0], col: c[0].col - t[1] }, { row: c[n - 1].row + d[0], col: c[n - 1].col + d[1] }].map(p => {
-			const i = m.boxes.findIndex(b => onEdge(b, p)), [T, Z] = m.boxes[i].range
-			return { i, side: p.row === T.row ? 't' : p.row === Z.row ? 'b' : p.col === T.col ? 'l' : 'r', off: [p.row - T.row, p.col - T.col] }
-		})
-	}
-	const place = (b, a) => {
-		const [T, Z] = b.range, cl = (v, lo, hi) => Math.max(lo + 1, Math.min(hi - 1, v))
-		return a.side === 't' ? { row: T.row, col: cl(T.col + a.off[1], T.col, Z.col) }
-			: a.side === 'b' ? { row: Z.row, col: cl(T.col + a.off[1], T.col, Z.col) }
-				: a.side === 'l' ? { row: cl(T.row + a.off[0], T.row, Z.row), col: T.col }
-					: { row: cl(T.row + a.off[0], T.row, Z.row), col: Z.col }
-	}
-	function rewire(m, E, changed, delta) {
-		const keep = [], redo = []
-		m.links.forEach((l, k) => {
-			const [a, b] = E[k]
-			if (!changed.has(a.i) && !changed.has(b.i)) keep.push(l)
-			else if (delta && changed.has(a.i) && changed.has(b.i))
-				keep.push({ ...l, coords: l.coords.map(c => ({ row: c.row + delta[0], col: c.col + delta[1] })) })
-			else redo.push([a, b])
-		})
-		m.links = keep
-		for (const [a, b] of redo) { const r = route(m, place(m.boxes[a.i], a), place(m.boxes[b.i], b)); if (r) m.links.push(r) }
-	}
-
-	// nearest non-corner border cell within 1 cell of p (so dropping close to a border is enough)
-	function snap(m, p) {
-		let best = p, bd = 2
-		for (const b of m.boxes) {
+		// ---- geometry helpers ----
+		const probe = document.createElement('span'); probe.textContent = 'M'.repeat(10); ed.append(probe)
+		const CW = probe.getBoundingClientRect().width / 10; probe.remove()
+		caret.style.width = CW + 'px'
+		// ---- optional "glyphs" font (built by make-font.py): draws + - | > < as connected line art, every other character stays in the
+		// system monospace font (unicode-range). It is size-adjusted to the system font's cell width so columns stay aligned.
+		const GLYPHS = 'd09GRgABAAAAAAUUAAwAAAAABvQAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAABEU0lHAAAFDAAAAAgAAAAIAAAAAUdTVUIAAARIAAAAxAAAAXSvvL9/T1MvMgAAAYwAAAAsAAAAYEhvR9JjbWFwAAAB3AAAAEAAAABUAJYBamdseWYAAAJAAAABSQAAAiTPYYheaGVhZAAAARwAAAA2AAAANjFNpXJoaGVhAAABVAAAACAAAAAkCZL+yGhtdHgAAAG4AAAAIgAAACL8ff4IbG9jYQAAAhwAAAAiAAAAIgR3A/ZtYXhwAAABdAAAABcAAAAgABMACm5hbWUAAAOMAAAAYgAAAHgs9y9ycG9zdAAAA/AAAABYAAAAlemYg1gAAQAAAAEAAOS4ElNfDzz1AAMGQAAAAADnOy9bAAAAAOc7L1v8hvnABzoJxAAAAAMAAgAAAAAAAHicY2BkYGC98K+BgYH5wJ+2P23sVgxAERTACACipQZfeJxjYGRgYBBg4GBgYgABCIkEAAMHAB4AeJxjYGY+wDiBgZWBGMCIzLEHAiClzVDDeuFfAwMD6wXGBjT1CgxMAA1NBswDwACA/2D+Pv9g/j4BrgEQ/2ABrv9gALAAgP9g/Ib+PvyGAAB4nGNgYGBiYGBgBmIRIMkIplkYHIA0DwMHUI6FQZtBl8GGwY6h5v9/oCgS7//t/1f+n/9/5n8nWB8cAACzKA/3AAAAFQAiADAAPQBLAFgAbAB5AIcAlACnALsA0ADmAPwBEgAAeJx9kDFuwjAUht97jovYAoi9oYIDtGLpEHno3IETWCgHiHoClKFjFXEAlBNEqHMHDxwgMwNXqFQxlIY86sSKSpYOnr7v/3/bQLC6aKEkgIAewCgYBPVZkamUJmCQ8KOlKm8BLxpTT+PRmiCCcZBJKAGPESCHfwQt4fBmcjrUyKVkcpVqUZNqiUv1nr4/XArzk6Fhf9ewh8Ed5lHU332egdCHL9rS2t23zo1q7mPGehNFNo7E2u3S8GqX3qvnZhfz7m0xb9F/b4Qt3AslFvZDYIQ4n063lFYxas7EgmOOTVFYa2Ut31ko5RhR+JyhrmJKaV0UBlNMAeiiIek9CrI7N26pT5lQZyPA25ez+hUvbNgAnV8h8XRrYjC3pqetqCooZ94e04jfUKGyrRxet2LTyqG3LDfepFvremXS7ZWJNZflodv7C5ovlacAAAB4nC2JQQqAIBREnxZEm9q1jA4RHcQbaIQJQpEEdvu+0QwMM2+AmgVFkaL/skjTyKpQdStkZPi7pmO2aQ3BHXny8Tn3ZDZ/R3thSawEseMgM+GJPJzs8hg22bcQy/UCA4oStgAAeJxdh20KQEAURd8dzAclO5CVvfxUz0dPsmxbQDMkp27nHjL0BfSnuXbAIENOTDUKWDjqqIVHQInKjcO0rSzJ6lOrXeR2lLpY6nrVeefHElK/T1hP4mohRnicdZAhDsJAEEX/LkuhLRRCEBUEhUQQFApFUMgGT3ANiiArOUAFgpNwDA6EKX+mS7KGbCYz8/b/2cnCAEgwxxJmtz8U6MORoGkgN+Z8utzIoJ2j8mPGZo2IXYycri2OKFHhgRfe6FD3ZGx8Fp+wO2Php1gSqSaMqxJRGK+svbsO3NUfdxm4I80zxtRnKLfcOdWqq4qVen+zhCfBxDzgqc/Oqw3/wXIPxxMjwyigGZlFDwMM1SH7tO+2CumtbsPqC/4vEZwAAAABAAAAAA=='
+		{
+			const fs = parseFloat(getComputedStyle(ed).fontSize), gs = document.createElement('style')
+			gs.textContent = `@font-face{font-family:abox;src:url(data:font/woff;base64,${GLYPHS}) format("woff");unicode-range:U+2B,U+2D,U+3C,U+3E,U+7C;size-adjust:${(CW / (.6 * fs) * 100).toFixed(2)}%}#ed.gl{font-family:abox,monospace}`
+			document.head.append(gs)
+			const setGlyphs = on => { ed.classList.toggle('gl', on); glyphs.style.fontWeight = on ? 'bold' : ''; try { localStorage.setItem('asciibox.glyphs', on ? '1' : '0') } catch { } }
+			glyphs.onclick = () => setGlyphs(!ed.classList.contains('gl'))
+			setGlyphs((() => { try { return localStorage.getItem('asciibox.glyphs') !== '0' } catch { return true } })())
+		}
+		const cellAt = e => {
+			const r = ed.getBoundingClientRect()
+			return { row: Math.max(0, Math.floor((e.clientY - r.top + ed.scrollTop) / LH)), col: Math.max(0, Math.floor((e.clientX - r.left + ed.scrollLeft) / CW)) }
+		}
+		const onEdge = (b, p) => {
 			const [t, z] = b.range
-			for (let r = t.row; r <= z.row; r++) for (let c = t.col; c <= z.col; c++) {
-				if (!(r === t.row || r === z.row || c === t.col || c === z.col)) continue
-				if ((r === t.row || r === z.row) && (c === t.col || c === z.col)) continue
-				const d = Math.abs(r - p.row) + Math.abs(c - p.col); if (d < bd) { bd = d; best = { row: r, col: c } }
+			return p.row >= t.row && p.row <= z.row && p.col >= t.col && p.col <= z.col &&
+				(p.row === t.row || p.row === z.row || p.col === t.col || p.col === z.col)
+		}
+		const hit = p => {
+			const i = M.boxes.findIndex(b => onEdge(b, p)); if (i < 0) return null
+			const [t, z] = M.boxes[i].range, er = p.row === t.row || p.row === z.row, ec = p.col === t.col || p.col === z.col
+			return { i, corner: er && ec, top: p.row === t.row, t, z }
+		}
+		const area = b => (b.range[1].row - b.range[0].row) * (b.range[1].col - b.range[0].col)
+		const innermost = p => M.boxes.filter(b => p.row > b.range[0].row && p.row < b.range[1].row && p.col > b.range[0].col && p.col < b.range[1].col)
+			.sort((a, b) => area(a) - area(b))[0]
+		const within = (o, b) => o.range[0].row > b.range[0].row && o.range[0].col > b.range[0].col && o.range[1].row < b.range[1].row && o.range[1].col < b.range[1].col
+
+		// segment of a link under p (elbow cells excluded); moving an end segment slides the link along its box border
+		const segAt = p => {
+			for (const [li, l] of M.links.entries()) {
+				const c = l.coords
+				if (c.slice(1, -1).some(v => v.row === p.row && v.col === p.col)) continue
+				for (let s = 1; s < c.length; s++) {
+					const a = c[s - 1], b = c[s], horiz = a.row === b.row
+					const on = horiz ? p.row === a.row && p.col >= Math.min(a.col, b.col) && p.col <= Math.max(a.col, b.col)
+						: p.col === a.col && p.row >= Math.min(a.row, b.row) && p.row <= Math.max(a.row, b.row)
+					if (on) return { li, s, horiz }
+				}
+			} return null
+		}
+
+		// an elbow ('o') of a link under p
+		const elbowAt = p => {
+			for (const [li, l] of M.links.entries()) {
+				const v = l.coords.findIndex((q, i) => i > 0 && i < l.coords.length - 1 && q.row === p.row && q.col === p.col)
+				if (v > 0) return { li, v }
+			} return null
+		}
+		const pick = p => {
+			const e = elbowAt(p), s = e || segAt(p)
+			return !s ? null : e ? { k: 'elbow', ...e, from: p } : { k: 'seg', ...s, from: p }
+		}
+
+		// ---- links remember where they leave/enter a box, and are re-routed when a box changes ----
+		const ends = (m, l) => {
+			const c = l.coords, n = c.length, d = D[l.head]
+			const t = n > 1 ? [Math.sign(c[1].row - c[0].row), Math.sign(c[1].col - c[0].col)] : d
+			return [{ row: c[0].row - t[0], col: c[0].col - t[1] }, { row: c[n - 1].row + d[0], col: c[n - 1].col + d[1] }].map(p => {
+				const i = m.boxes.findIndex(b => onEdge(b, p)), [T, Z] = m.boxes[i].range
+				return { i, side: p.row === T.row ? 't' : p.row === Z.row ? 'b' : p.col === T.col ? 'l' : 'r', off: [p.row - T.row, p.col - T.col] }
+			})
+		}
+		const place = (b, a) => {
+			const [T, Z] = b.range, cl = (v, lo, hi) => Math.max(lo + 1, Math.min(hi - 1, v))
+			return a.side === 't' ? { row: T.row, col: cl(T.col + a.off[1], T.col, Z.col) }
+				: a.side === 'b' ? { row: Z.row, col: cl(T.col + a.off[1], T.col, Z.col) }
+					: a.side === 'l' ? { row: cl(T.row + a.off[0], T.row, Z.row), col: T.col }
+						: { row: cl(T.row + a.off[0], T.row, Z.row), col: Z.col }
+		}
+		function rewire(m, E, changed, delta) {
+			const keep = [], redo = []
+			m.links.forEach((l, k) => {
+				const [a, b] = E[k]
+				if (!changed.has(a.i) && !changed.has(b.i)) keep.push(l)
+				else if (delta && changed.has(a.i) && changed.has(b.i))
+					keep.push({ ...l, coords: l.coords.map(c => ({ row: c.row + delta[0], col: c.col + delta[1] })) })
+				else redo.push([a, b])
+			})
+			m.links = keep
+			for (const [a, b] of redo) { const r = route(m, place(m.boxes[a.i], a), place(m.boxes[b.i], b)); if (r) m.links.push(r) }
+		}
+
+		// nearest non-corner border cell within 1 cell of p (so dropping close to a border is enough)
+		function snap(m, p) {
+			let best = p, bd = 2
+			for (const b of m.boxes) {
+				const [t, z] = b.range
+				for (let r = t.row; r <= z.row; r++) for (let c = t.col; c <= z.col; c++) {
+					if (!(r === t.row || r === z.row || c === t.col || c === z.col)) continue
+					if ((r === t.row || r === z.row) && (c === t.col || c === z.col)) continue
+					const d = Math.abs(r - p.row) + Math.abs(c - p.col); if (d < bd) { bd = d; best = { row: r, col: c } }
+				}
 			}
+			return best
 		}
-		return best
-	}
 
-	// ---- a drag (op) + the pointer cell give a candidate model, or null ----
-	// drop repeated vertices and elbows that no longer bend (a Z-shaped link dragged straight becomes a plain line)
-	const simplify = c => {
-		const v = c.filter((p, i) => i === 0 || p.row !== c[i - 1].row || p.col !== c[i - 1].col)
-		for (let i = 1; i < v.length - 1;) {
-			const a = v[i - 1], b = v[i], n = v[i + 1]
-			if ((a.row === b.row && b.row === n.row) || (a.col === b.col && b.col === n.col)) v.splice(i, 1); else i++
+		// ---- a drag (op) + the pointer cell give a candidate model, or null ----
+		// drop repeated vertices and elbows that no longer bend (a Z-shaped link dragged straight becomes a plain line)
+		const simplify = c => {
+			const v = c.filter((p, i) => i === 0 || p.row !== c[i - 1].row || p.col !== c[i - 1].col)
+			for (let i = 1; i < v.length - 1;) {
+				const a = v[i - 1], b = v[i], n = v[i + 1]
+				if ((a.row === b.row && b.row === n.row) || (a.col === b.col && b.col === n.col)) v.splice(i, 1); else i++
+			}
+			return v
 		}
-		return v
-	}
 
-	// status line: `note` is a transient message (refusal reasons, clipboard...), shown instead of the parse errors
-	let note = '', noteTimer, why = ''
-	const say = (msg, ms = 3000) => { note = msg; render(); clearTimeout(noteTimer); if (msg && ms) noteTimer = setTimeout(() => { note = ''; render() }, ms) }
-	// apply() answers null when it refuses a candidate, and leaves the reason in `why` so the user is never left guessing
-	const no = reason => (why = reason, null)
+		// status line: `note` is a transient message (refusal reasons, clipboard...), shown instead of the parse errors
+		let note = '', noteTimer, why = ''
+		const say = (msg, ms = 3000) => { note = msg; render(); clearTimeout(noteTimer); if (msg && ms) noteTimer = setTimeout(() => { note = ''; render() }, ms) }
+		// apply() answers null when it refuses a candidate, and leaves the reason in `why` so the user is never left guessing
+		const no = reason => (why = reason, null)
 
-	function apply(op, p) {
-		why = ''
-		const m = structuredClone(M)
-		if (op.k === 'rect') {
-			const a = op.anchor, t = { row: Math.min(a.row, p.row), col: Math.min(a.col, p.col) }, z = { row: Math.max(a.row, p.row), col: Math.max(a.col, p.col) }
-			if (z.row - t.row < 2 || z.col - t.col < 2) return no('a box needs at least 3\u00d73 cells')
-			if (op.i < 0) m.boxes.push({ range: [t, z], text: '' })
-			else { const E = m.links.map(l => ends(m, l)); m.boxes[op.i].range = [t, z]; rewire(m, E, new Set([op.i])) }
-		} else if (op.k === 'move') {
-			const dr = p.row - op.from.row, dc = p.col - op.from.col, b = m.boxes[op.i], E = m.links.map(l => ends(m, l))
-			const ids = new Set(m.boxes.flatMap((o, j) => j === op.i || within(o, b) ? [j] : []))
-			ids.forEach(j => m.boxes[j].range = m.boxes[j].range.map(c => ({ row: c.row + dr, col: c.col + dc })))
-			if (m.boxes.some(o => o.range[0].row < 0 || o.range[0].col < 0)) return no('move past the edge of canvas')
-			rewire(m, E, ids, [dr, dc])
-		} else if (op.k === 'seg' || op.k === 'elbow') {
-			// a segment shifts perpendicular to itself (| sideways, - up/down); an elbow shifts both of its segments
-			const c = m.links[op.li].coords, dr = p.row - op.from.row, dc = p.col - op.from.col
-			const sh = op.k === 'seg' ? [[op.s - 1, op.s]] : [[op.v - 1, op.v], [op.v, op.v + 1]]
-			const hs = sh.map(([i, j]) => c[i].row === c[j].row)
-			sh.forEach(([i, j], n) => { const ax = hs[n] ? 'row' : 'col', d = hs[n] ? dr : dc; c[i][ax] += d; c[j][ax] += d })
-			m.links[op.li].coords = simplify(c) // a Z link dragged straight: its two elbows merge and vanish
-			const q = parse(draw(m)), key = x => x.links.map(k => JSON.stringify(k.coords) + k.head).sort().join()
-			if (q.errors.length > M.errors.length) return no('would overlap a box or link')
-			if (key(q) !== key(m)) return no('link would detach from its box')
-		} else if (op.k === 'link') {
-			const tgt = snap(m, p), r = route(m, op.from, tgt)
-			if (!r) return no(m.boxes.some(b => onEdge(b, tgt)) ? 'no routing found' : 'drop the link on a box border')
-			m.links.push(r)
+		function apply(op, p) {
+			why = ''
+			const m = structuredClone(M)
+			if (op.k === 'rect') {
+				const a = op.anchor, t = { row: Math.min(a.row, p.row), col: Math.min(a.col, p.col) }, z = { row: Math.max(a.row, p.row), col: Math.max(a.col, p.col) }
+				if (z.row - t.row < 2 || z.col - t.col < 2) return no('a box needs at least 3\u00d73 cells')
+				if (op.i < 0) m.boxes.push({ range: [t, z], text: '' })
+				else { const E = m.links.map(l => ends(m, l)); m.boxes[op.i].range = [t, z]; rewire(m, E, new Set([op.i])) }
+			} else if (op.k === 'move') {
+				const dr = p.row - op.from.row, dc = p.col - op.from.col, b = m.boxes[op.i], E = m.links.map(l => ends(m, l))
+				const ids = new Set(m.boxes.flatMap((o, j) => j === op.i || within(o, b) ? [j] : []))
+				ids.forEach(j => m.boxes[j].range = m.boxes[j].range.map(c => ({ row: c.row + dr, col: c.col + dc })))
+				if (m.boxes.some(o => o.range[0].row < 0 || o.range[0].col < 0)) return no('move past the edge of canvas')
+				rewire(m, E, ids, [dr, dc])
+			} else if (op.k === 'seg' || op.k === 'elbow') {
+				// a segment shifts perpendicular to itself (| sideways, - up/down); an elbow shifts both of its segments
+				const c = m.links[op.li].coords, dr = p.row - op.from.row, dc = p.col - op.from.col
+				const sh = op.k === 'seg' ? [[op.s - 1, op.s]] : [[op.v - 1, op.v], [op.v, op.v + 1]]
+				const hs = sh.map(([i, j]) => c[i].row === c[j].row)
+				sh.forEach(([i, j], n) => { const ax = hs[n] ? 'row' : 'col', d = hs[n] ? dr : dc; c[i][ax] += d; c[j][ax] += d })
+				m.links[op.li].coords = simplify(c) // a Z link dragged straight: its two elbows merge and vanish
+				const q = parse(draw(m)), key = x => x.links.map(k => JSON.stringify(k.coords) + k.head).sort().join()
+				if (q.errors.length > M.errors.length) return no('would overlap a box or link')
+				if (key(q) !== key(m)) return no('link would detach from its box')
+			} else if (op.k === 'link') {
+				const tgt = snap(m, p), r = route(m, op.from, tgt)
+				if (!r) return no(m.boxes.some(b => onEdge(b, tgt)) ? 'no routing found' : 'drop the link on a box border')
+				m.links.push(r)
+			}
+			// never offer an invalid state: no new errors, and nothing may merge or vanish when read back
+			const q = parse(draw(m))
+			if (q.boxes.length !== m.boxes.length) return no('boxes would overlap or merge')
+			if (q.links.length !== m.links.length) return no('a link would be lost or merged with another')
+			if (q.errors.length > M.errors.length) return no('would overlap ' + q.errors[0].reason + '')
+			return m
 		}
-		// never offer an invalid state: no new errors, and nothing may merge or vanish when read back
-		const q = parse(draw(m))
-		if (q.boxes.length !== m.boxes.length) return no('boxes would overlap or merge')
-		if (q.links.length !== m.links.length) return no('a link would be lost or merged with another')
-		if (q.errors.length > M.errors.length) return no('would overlap ' + q.errors[0].reason + '')
-		return m
-	}
 
-	// ---- model <-> text <-> screen ----
-	function render(t = text) {
-		// update the existing text nodes in place, and only when changed: replacing the node under the
-		// pointer while dragging makes the browser re-target the drag (cursor flickers, drop gets refused)
-		const set = (el, s) => { if (el.firstChild) { if (el.firstChild.data !== s) el.firstChild.data = s } else if (s) el.textContent = s }
-		set(out, t + '\n')
-		caret.style.top = cur.row * LH + 'px'; caret.style.left = cur.col * CW + 'px'
-		set(st, note || (M.errors.length ? `${M.errors.length} error(s): ${M.errors[0].reason} at ${M.errors[0].at.row},${M.errors[0].at.col}` : ''))
-		st.style.color = note ? '#b00' : ''
-	}
-	function setText(t, push = true) {
-		if (push) hist.push(text); text = t; M = parse(t); render()
-		try { localStorage.setItem(KEY, t) } catch { }
-	}
-	function commit(m) {
-		const t = draw(m), p = parse(t)
-		if (p.errors.length > M.errors.length || p.boxes.length !== m.boxes.length || p.links.length !== m.links.length) { say('rejected: ' + (p.errors[0]?.reason || 'overlap'), 2500); return }
-		setText(t)
-	}
-	const load = s => setText(s.replace(/\r/g, '').replace(/\s+$/, ''))
-
-	// ---- native drag and drop: dragstart picks the operation, dragover previews, drop commits ----
-	let down = null, lastOk = null, dropped = false // lastOk: last valid candidate seen while dragging
-	// cursor announces what a drag from here would do
-	ed.onmousemove = e => {
-		const p = cellAt(e), h = hit(p)
-		ed.style.cursor = !h ? headAt(p) >= 0 ? 'pointer' : (o => !o ? 'crosshair' : o.k === 'elbow' ? 'move' : o.horiz ? 'row-resize' : 'col-resize')(pick(p))
-			: h.corner ? ((p.row === h.t.row) === (p.col === h.t.col) ? 'nwse-resize' : 'nesw-resize')
-				: h.top ? 'move' : 'alias'
-	}
-	const blank = new Image(); blank.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' // 1px transparent, preloaded
-	ed.onmousedown = e => { down = cellAt(e) }
-	ed.ondragstart = e => {
-		lastOk = null; dropped = false; clearTimeout(noteTimer); note = ''
-		e.dataTransfer.effectAllowed = 'all'; e.dataTransfer.setDragImage(blank, 0, 0); e.dataTransfer.setData('text/plain', '')
-		const p = down || cellAt(e), h = hit(p)
-		op = !h ? pick(p) || { k: 'rect', i: -1, anchor: p }
-			: h.corner ? { k: 'rect', i: h.i, anchor: { row: p.row === h.t.row ? h.z.row : h.t.row, col: p.col === h.t.col ? h.z.col : h.t.col } }
-				: h.top ? { k: 'move', i: h.i, from: p }
-					: { k: 'link', from: p }
-	}
-	// listen on the whole page: releasing over the toolbar or past the editor edge must still end the drag
-	document.ondragenter = e => e.preventDefault() // every element is a valid target
-	document.ondragover = e => {
-		e.preventDefault(); if (!op) return
-		e.dataTransfer.dropEffect = op.k === 'link' ? 'link' : op.k === 'move' || op.k === 'seg' || op.k === 'elbow' ? 'move' : 'copy'
-		const cand = apply(op, cellAt(e))
-		if (cand) { lastOk = cand; if (note) say('') } else if (note !== why) say(why, 0) // reason stays while the pointer is on a refused spot
-		render(lastOk ? draw(lastOk) : text)
-	}
-	document.ondrop = e => {
-		e.preventDefault(); dropped = true
-		const f = e.dataTransfer.files[0]; if (f) return f.text().then(load)
-		// overshoot (fast mouse) may land on an invalid cell: fall back to the last valid candidate
-		const cand = op ? apply(op, cellAt(e)) : null, reason = why, stale = !cand && lastOk
-		const m = cand || (op && lastOk); op = lastOk = null
-		if (m) { commit(m); if (stale) say(`released on bad spot: ${reason}`, 4000) }
-		else if (reason) say(reason, 4000)
-		else render()
-	}
-	ed.ondragend = e => {
-		// no drop event but the pointer is still inside the page: the browser refused the drop, commit what the preview showed.
-		// Released outside the window (or cancelled: coordinates 0,0) still cancels.
-		const inside = e.clientX >= 0 && e.clientY >= 0 && e.clientX <= innerWidth && e.clientY <= innerHeight && !(e.clientX === 0 && e.clientY === 0)
-		const was = dropped, m = !dropped && inside ? lastOk : null
-		op = lastOk = null; dropped = false
-		if (m) commit(m); else { render(); if (!was) say('') } // cancelled drag: drop the hint
-	}
-
-	// ---- clicking an arrow head inverts the link: the old head becomes the tail and vice versa ----
-	const headAt = p => M.links.findIndex(l => { const h = l.coords[l.coords.length - 1]; return h.row === p.row && h.col === p.col })
-	function flip(li) {
-		const m = structuredClone(M), l = m.links[li], c = l.coords, d = D[l.head]
-		const t = c.length > 1 ? [Math.sign(c[1].row - c[0].row), Math.sign(c[1].col - c[0].col)] : d // direction leaving the old tail's box
-		l.head = Object.keys(D).find(k => D[k][0] === -t[0] && D[k][1] === -t[1])                   // new head points back into that box
-		l.coords = c.reverse()
-		commit(m)
-	}
-
-	// ---- cursor and text editing ----
-	ed.onclick = e => { clearTimeout(noteTimer); note = ''; cur = cellAt(e); ed.focus(); const li = headAt(cur); li >= 0 ? flip(li) : render() }
-	ed.onkeydown = e => {
-		const mv = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key]
-		const b = innermost(cur), setCh = (p, ch) => {
-			const bx = innermost(p); if (!bx) return false
-			const lines = bx.text.split('\n'), i = p.row - bx.range[0].row - 1, j = p.col - bx.range[0].col - 1
-			while (lines.length <= i) lines.push('')
-			lines[i] = lines[i].padEnd(j + 1).slice(0, j) + ch + lines[i].slice(j + 1)
-			const m = structuredClone(M); m.boxes[M.boxes.indexOf(bx)].text = lines.join('\n'); commit(m); return true
+		// ---- model <-> text <-> screen ----
+		function render(t = text) {
+			// update the existing text nodes in place, and only when changed: replacing the node under the
+			// pointer while dragging makes the browser re-target the drag (cursor flickers, drop gets refused)
+			const set = (el, s) => { if (el.firstChild) { if (el.firstChild.data !== s) el.firstChild.data = s } else if (s) el.textContent = s }
+			set(out, t + '\n')
+			caret.style.top = cur.row * LH + 'px'; caret.style.left = cur.col * CW + 'px'
+			set(st, note || (M.errors.length ? `${M.errors.length} error(s): ${M.errors[0].reason} at ${M.errors[0].at.row},${M.errors[0].at.col}` : ''))
+			st.style.color = note ? '#b00' : ''
 		}
-		if (mv) { cur = { row: Math.max(0, cur.row + mv[0]), col: Math.max(0, cur.col + mv[1]) }; render() }
-		else if (e.key === 'Enter' && b) { cur = { row: cur.row + 1, col: b.range[0].col + 1 }; render() }
-		else if (e.key === 'Backspace') { cur = { ...cur, col: Math.max(0, cur.col - 1) }; setCh(cur, ' '); render() }
-		else if (e.key === 'Delete') del()
-		else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && b) { if (setCh(cur, e.key)) cur = { ...cur, col: cur.col + 1 }; render() }
-		else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) say('text must be inside a box') // printable key, cursor outside every box
-		else if ((e.ctrlKey || e.metaKey) && e.key === 'z') return undo.onclick()
-		else if ((e.ctrlKey || e.metaKey) && e.key === 'p') navigator.clipboard.readText().then(paste, () => say('clipboard unavailable'))
-		else return
-		e.preventDefault()
-	}
-	function del() {
-		const m = structuredClone(M), i = m.boxes.findIndex(b => onEdge(b, cur))
-		if (i >= 0) {
-			const E = m.links.map(l => ends(m, l)), b = m.boxes[i], kids = m.boxes.filter(o => o !== b && within(o, b))
-			const all = kids.length && confirm(`Delete the ${kids.length} contained box(es) too?\nOK = delete them, Cancel = keep them`)
-			const gone = new Set([b, ...(all ? kids : [])])
-			m.links = m.links.filter((l, k) => !E[k].some(x => gone.has(m.boxes[x.i])))
-			m.boxes = m.boxes.filter(o => !gone.has(o))
-			return commit(m)
+		function setText(t, push = true) {
+			if (push) hist.push(text); text = t; M = parse(t); render()
+			try { localStorage.setItem(KEY, t) } catch { }
 		}
-		const k = m.links.findIndex(l => cells(l).some(c => c.row === cur.row && c.col === cur.col))
-		if (k >= 0) { m.links.splice(k, 1); commit(m) }
-	}
+		function commit(m) {
+			const t = draw(m), p = parse(t)
+			if (p.errors.length > M.errors.length || p.boxes.length !== m.boxes.length || p.links.length !== m.links.length) { say('rejected: ' + (p.errors[0]?.reason || 'overlap'), 2500); return }
+			setText(t)
+		}
+		const load = s => setText(s.replace(/\r/g, '').replace(/\s+$/, ''))
 
-	// ---- clipboard: copy the diagram text; paste a diagram with its top-left at the cursor ----
-	function paste(t) {
-		const c = parse(t)
-		if (c.errors.length || !c.boxes.length) { say('clipboard is not a valid diagram'); return }
-		const pts = [...c.boxes.flatMap(b => b.range), ...c.links.flatMap(l => l.coords)]
-		const dr = cur.row - Math.min(...pts.map(p => p.row)), dc = cur.col - Math.min(...pts.map(p => p.col))
-		const mv = p => ({ row: p.row + dr, col: p.col + dc }), m = structuredClone(M)
-		m.boxes.push(...c.boxes.map(b => ({ ...b, range: b.range.map(mv) })))
-		m.links.push(...c.links.map(l => ({ ...l, coords: l.coords.map(mv) })))
-		commit(m)
-	}
-	cp.onclick = () => navigator.clipboard.writeText(text + '\n').then(() => say('copied', 1500), () => say('clipboard unavailable'))
-	document.onpaste = e => { e.preventDefault(); paste(e.clipboardData.getData('text')) }
+		// ---- native drag and drop: dragstart picks the operation, dragover previews, drop commits ----
+		let down = null, lastOk = null, dropped = false // lastOk: last valid candidate seen while dragging
+		// cursor announces what a drag from here would do
+		ed.onmousemove = e => {
+			const p = cellAt(e), h = hit(p)
+			ed.style.cursor = !h ? headAt(p) >= 0 ? 'pointer' : (o => !o ? 'crosshair' : o.k === 'elbow' ? 'move' : o.horiz ? 'row-resize' : 'col-resize')(pick(p))
+				: h.corner ? ((p.row === h.t.row) === (p.col === h.t.col) ? 'nwse-resize' : 'nesw-resize')
+					: h.top ? 'move' : 'alias'
+		}
+		const blank = new Image(); blank.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' // 1px transparent, preloaded
+		ed.onmousedown = e => { down = cellAt(e) }
+		ed.ondragstart = e => {
+			lastOk = null; dropped = false; clearTimeout(noteTimer); note = ''
+			e.dataTransfer.effectAllowed = 'all'; e.dataTransfer.setDragImage(blank, 0, 0); e.dataTransfer.setData('text/plain', '')
+			const p = down || cellAt(e), h = hit(p)
+			op = !h ? pick(p) || { k: 'rect', i: -1, anchor: p }
+				: h.corner ? { k: 'rect', i: h.i, anchor: { row: p.row === h.t.row ? h.z.row : h.t.row, col: p.col === h.t.col ? h.z.col : h.t.col } }
+					: h.top ? { k: 'move', i: h.i, from: p }
+						: { k: 'link', from: p }
+		}
+		// listen on the whole page: releasing over the toolbar or past the editor edge must still end the drag
+		document.ondragenter = e => e.preventDefault() // every element is a valid target
+		document.ondragover = e => {
+			e.preventDefault(); if (!op) return
+			e.dataTransfer.dropEffect = op.k === 'link' ? 'link' : op.k === 'move' || op.k === 'seg' || op.k === 'elbow' ? 'move' : 'copy'
+			const cand = apply(op, cellAt(e))
+			if (cand) { lastOk = cand; if (note) say('') } else if (note !== why) say(why, 0) // reason stays while the pointer is on a refused spot
+			render(lastOk ? draw(lastOk) : text)
+		}
+		document.ondrop = e => {
+			e.preventDefault(); dropped = true
+			const f = e.dataTransfer.files[0]; if (f) return f.text().then(load)
+			// overshoot (fast mouse) may land on an invalid cell: fall back to the last valid candidate
+			const cand = op ? apply(op, cellAt(e)) : null, reason = why, stale = !cand && lastOk
+			const m = cand || (op && lastOk); op = lastOk = null
+			if (m) { commit(m); if (stale) say(`released on bad spot: ${reason}`, 4000) }
+			else if (reason) say(reason, 4000)
+			else render()
+		}
+		ed.ondragend = e => {
+			// no drop event but the pointer is still inside the page: the browser refused the drop, commit what the preview showed.
+			// Released outside the window (or cancelled: coordinates 0,0) still cancels.
+			const inside = e.clientX >= 0 && e.clientY >= 0 && e.clientX <= innerWidth && e.clientY <= innerHeight && !(e.clientX === 0 && e.clientY === 0)
+			const was = dropped, m = !dropped && inside ? lastOk : null
+			op = lastOk = null; dropped = false
+			if (m) commit(m); else { render(); if (!was) say('') } // cancelled drag: drop the hint
+		}
 
-	// ---- file + history ----
-	undo.onclick = () => { if (hist.length) setText(hist.pop(), false) }
-	flush.onclick = () => setText('') // empty canvas (undo brings it back); the empty diagram is persisted too
-	opn.onclick = () => f.click()
-	f.onchange = async () => { if (f.files[0]) load(await f.files[0].text()) }
-	save.onclick = () => Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text + '\n'])), download: 'diagram.txt' }).click()
-	render()
-	document.head.innerHTML+=(`<meta name=viewport content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<meta name="color-scheme" content="dark light">`)
+		// ---- clicking an arrow head inverts the link: the old head becomes the tail and vice versa ----
+		const headAt = p => M.links.findIndex(l => { const h = l.coords[l.coords.length - 1]; return h.row === p.row && h.col === p.col })
+		function flip(li) {
+			const m = structuredClone(M), l = m.links[li], c = l.coords, d = D[l.head]
+			const t = c.length > 1 ? [Math.sign(c[1].row - c[0].row), Math.sign(c[1].col - c[0].col)] : d // direction leaving the old tail's box
+			l.head = Object.keys(D).find(k => D[k][0] === -t[0] && D[k][1] === -t[1])                   // new head points back into that box
+			l.coords = c.reverse()
+			commit(m)
+		}
+
+		// ---- cursor and text editing ----
+		ed.onclick = e => { clearTimeout(noteTimer); note = ''; cur = cellAt(e); ed.focus(); const li = headAt(cur); li >= 0 ? flip(li) : render() }
+		ed.onkeydown = e => {
+			const mv = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key]
+			const b = innermost(cur), setCh = (p, ch) => {
+				const bx = innermost(p); if (!bx) return false
+				const lines = bx.text.split('\n'), i = p.row - bx.range[0].row - 1, j = p.col - bx.range[0].col - 1
+				while (lines.length <= i) lines.push('')
+				lines[i] = lines[i].padEnd(j + 1).slice(0, j) + ch + lines[i].slice(j + 1)
+				const m = structuredClone(M); m.boxes[M.boxes.indexOf(bx)].text = lines.join('\n'); commit(m); return true
+			}
+			if (mv) { cur = { row: Math.max(0, cur.row + mv[0]), col: Math.max(0, cur.col + mv[1]) }; render() }
+			else if (e.key === 'Enter' && b) { cur = { row: cur.row + 1, col: b.range[0].col + 1 }; render() }
+			else if (e.key === 'Backspace') { cur = { ...cur, col: Math.max(0, cur.col - 1) }; setCh(cur, ' '); render() }
+			else if (e.key === 'Delete') del()
+			else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && b) { if (setCh(cur, e.key)) cur = { ...cur, col: cur.col + 1 }; render() }
+			else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) say('text must be inside a box') // printable key, cursor outside every box
+			else if ((e.ctrlKey || e.metaKey) && e.key === 'z') return undo.onclick()
+			else if ((e.ctrlKey || e.metaKey) && e.key === 'p') navigator.clipboard.readText().then(paste, () => say('clipboard unavailable'))
+			else return
+			e.preventDefault()
+		}
+		function del() {
+			const m = structuredClone(M), i = m.boxes.findIndex(b => onEdge(b, cur))
+			if (i >= 0) {
+				const E = m.links.map(l => ends(m, l)), b = m.boxes[i], kids = m.boxes.filter(o => o !== b && within(o, b))
+				const all = kids.length && confirm(`Delete the ${kids.length} contained box(es) too?\nOK = delete them, Cancel = keep them`)
+				const gone = new Set([b, ...(all ? kids : [])])
+				m.links = m.links.filter((l, k) => !E[k].some(x => gone.has(m.boxes[x.i])))
+				m.boxes = m.boxes.filter(o => !gone.has(o))
+				return commit(m)
+			}
+			const k = m.links.findIndex(l => cells(l).some(c => c.row === cur.row && c.col === cur.col))
+			if (k >= 0) { m.links.splice(k, 1); commit(m) }
+		}
+
+		// ---- clipboard: copy the diagram text; paste a diagram with its top-left at the cursor ----
+		function paste(t) {
+			const c = parse(t)
+			if (c.errors.length || !c.boxes.length) { say('clipboard is not a valid diagram'); return }
+			const pts = [...c.boxes.flatMap(b => b.range), ...c.links.flatMap(l => l.coords)]
+			const dr = cur.row - Math.min(...pts.map(p => p.row)), dc = cur.col - Math.min(...pts.map(p => p.col))
+			const mv = p => ({ row: p.row + dr, col: p.col + dc }), m = structuredClone(M)
+			m.boxes.push(...c.boxes.map(b => ({ ...b, range: b.range.map(mv) })))
+			m.links.push(...c.links.map(l => ({ ...l, coords: l.coords.map(mv) })))
+			commit(m)
+		}
+		cp.onclick = () => navigator.clipboard.writeText(text + '\n').then(() => say('copied', 1500), () => say('clipboard unavailable'))
+		document.onpaste = e => { e.preventDefault(); paste(e.clipboardData.getData('text')) }
+
+		// ---- file + history ----
+		undo.onclick = () => { if (hist.length) setText(hist.pop(), false) }
+		flush.onclick = () => setText('') // empty canvas (undo brings it back); the empty diagram is persisted too
+		opn.onclick = () => f.click()
+		f.onchange = async () => { if (f.files[0]) load(await f.files[0].text()) }
+		save.onclick = () => Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text + '\n'])), download: 'diagram.txt' }).click()
+		render()
+		document.head.innerHTML += (`<meta name=viewport content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+	<meta name="color-scheme" content="dark light">`)
+	} else {
+		// TODO: Loaded as extension.js => declare vscode file + codelens for opening webview editor
+	}
 //</script>
