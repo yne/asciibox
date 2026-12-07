@@ -2,15 +2,16 @@
 
 View, Edit and Check ASCII-based diagram
 
-## RATIONAL
+## CONTEXT
 
-In aeronotical software development,
-- any artefacts (code, documents, tests...) shall be usable for the next 30 years.
-- any transformation (ex: puml to svg, ...) shall be done with formally proven tool
+Avionic software artefacts (code, documents, tests...) shall:
+- be usable for the next 30 years
+- be reviewed or be the result of a formally proven transformation of a reviewed source
 
 to comply, asciibox:
-- use plain text as storage
-- do not transform anything (because WYSIWYG)
+- use plain text as datamodel which also make it diff/merge friendly
+- has no datamodel transformation (WYSIWYG) so the data you review is the data you deliver
+- is an helper to edit such diagram faster than with a basic text editor so no formalization is needed
 
 ## PREVIEW
 
@@ -39,26 +40,23 @@ to comply, asciibox:
 - links cannot overlap boxes borders
 - text shall be inside a box
 
-## GUI USAGE
+## GUI EDITOR
 
-- create a box by draging on empty space
-- move a box by draging on the top border
-- resize a boxe by draging on its corner
-- link a box by dragging on it bottom or side corder into another box border
-- focus a text zone by clicking (shown as blinking block)
-- remove a link/box under the cursor with the `delete` key 
+Create/move/resize link and box with a minimalist/intuitive graphical interface
+
+See editor welcome screen for usage
 
 ## CLI USAGE
 
 The GUI editor page is also usable as commandline using [quickjs](https://github.com/bellard/quickjs)
 
 ```bash
-qjs asciibox.html parse [file]   ascii -> JSON {boxes,links,errors}
-qjs asciibox.html fmt   [file]   ascii -> parse -> draw (aka normalise)
-qjs asciibox.html draw  [file]   JSON {boxes,links} -> ascii
-qjs asciibox.html check [file]   print errors
+qjs asciibox.html parse [FILE] # ascii -> JSON -> dump {errors,boxes,links}
+qjs asciibox.html check [FILE] # ascii -> JSON -> exit {errors}
+qjs asciibox.html lint  [FILE] # ascii -> JSON -> ascii
+qjs asciibox.html draw  [FILE] # JSON  -> ascii
 ```
 
 ## IDE USAGE
 
-TODO: VSCode can edit sciibox with a webview of the editor 
+TODO: VSCode can edit asciibox with a webview of the editor 

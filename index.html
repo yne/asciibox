@@ -33,8 +33,23 @@
 		position: absolute;
 		width: 1ch;
 		height: 20px;
-		background: currentColor;
+		background: CanvasText;
+		color: transparent;
+		caret-color: transparent;
+		font: inherit;
+		border: 0;
+		padding: 0;
+		outline: 0;
+		pointer-events: none;
+		user-select: text;
+		-webkit-user-select: text;
 		animation: b 1s steps(1) infinite
+	}
+
+	#st {
+		position: fixed;
+		display: block;
+		bottom: 0;
 	}
 
 	@keyframes b {
@@ -342,17 +357,17 @@
 	})()
 
 	// asciibox-cli.mjs - QuickJS wrapper around libasciibox
-	//   qjs asciibox-cli.mjs parse [file]   ascii -> JSON {boxes,links,errors}   (exit 1 if errors)
-	//   qjs asciibox-cli.mjs draw  [file]   JSON {boxes,links} -> ascii
-	//   qjs asciibox-cli.mjs fmt   [file]   ascii -> parse -> draw (normalise)   (exit 1 if errors)
-	//   qjs asciibox-cli.mjs check [file]   print errors only                    (exit 1 if errors)
+	// qjs asciibox.html parse [FILE] # ascii -> JSON -> dump {errors,boxes,links}
+	// qjs asciibox.html check [FILE] # ascii -> JSON -> exit {errors}
+	// qjs asciibox.html lint  [FILE] # ascii -> JSON -> ascii
+	// qjs asciibox.html draw  [FILE] # JSON  -> ascii
 	// no file (or "-") reads stdin.
 	//import { parse, draw } from './libasciibox.mjs'
 	if ("scriptArgs" in globalThis) {
 		const std = await import('std');
 		const die = (msg, code = 1) => { std.err.puts(msg + '\n'); std.exit(code) }
 		const [cmd, file] = scriptArgs.slice(1)
-		const usage = 'usage: qjs asciibox-cli.mjs parse|draw|fmt|check [file]'
+		const usage = 'usage: qjs asciibox-cli.mjs parse|draw|lint|check [file]'
 		if (!cmd) die(usage, 2)
 		const input = !file || file === '-' ? std.in.readAsString() : std.loadFile(file)
 		const errs = e => e.map(x => `${x.at.row + 1}:${x.at.col + 1}: ${x.reason}`).join('\n')
@@ -367,7 +382,7 @@
 			let m
 			try { m = JSON.parse(input) } catch (e) { die('invalid JSON: ' + e.message, 2) }
 			std.out.puts(draw({ boxes: m.boxes || [], links: m.links || [] }) + '\n')
-		} else if (cmd == 'fmt') {
+		} else if (cmd == 'lint') {
 			const m = parse(input)
 			if (m.errors.length) die(errs(m.errors))
 			std.out.puts(draw(m) + '\n')
@@ -383,19 +398,21 @@
 		const KEY = 'asciibox.diagram'
 		const stored = (() => { try { return localStorage.getItem(KEY) } catch { return null } })() // null: never saved (or storage blocked)
 		let text = stored ?? `
-+-------------------------------+
-|       ASCIIBOX EDITOR         |
-|===============================|
-| drag on empty: create new box |
-| drag box top border: move box |
-| drag box corner:   resize box |    +-------------------------+
-| drag box border:     new link |--->|    KNOWN LIMITATIONS    |
-| drag arrow edge:    move link |    |=========================|
-| click arrow head:   swap link |    | No touch device support |
-| click:              set focus |    +-------------------------+
-| [A-z0-9]: write text at focus |
-| [DELETE]: rm focused link/box |
-+-------------------------------+
++--------------------------------+
+|       ASCIIBOX EDITOR          |
+|================================|
+| drag on canvas: create new box |
+| drag box top border:  move box |
+| drag box corner:    resize box |    +-----------------------------------+
+| drag box border:      new link |--->| TOUCH DEVICE LIMITATIONS          |
+| drag arrow edge:     move link |    |===================================|
+| click arrow head:    swap link |    | focus then longpress-drag to drag |
+| click:               set focus |    +-----------------------------------+
+| double-click:    open text URL |
+| ctrl click:      open text URL |
+| [A-z0-9]:  write text at focus |
+| [DELETE]:  rm focused link/box |
++--------------------------------+
 
 `
 		let M = parse(text), cur = { row: 1, col: 3 }, hist = [], op = null
@@ -636,23 +653,59 @@
 			commit(m)
 		}
 
+		// ---- hyperlinks: double-click or Ctrl/Cmd+click on a URL (scheme://... up to a space or |) inside a box's text opens it ----
+		const urlAt = p => {
+			const b = innermost(p); if (!b) return
+			const line = b.text.split('\n')[p.row - b.range[0].row - 1] ?? '', j = p.col - b.range[0].col - 1 // box text maps 1:1 onto canvas cells
+			for (const m of line.matchAll(/[a-z][\w+.-]*:\/\/[^\s|]+/gi)) if (j >= m.index && j < m.index + m[0].length) return m[0]
+		}
+		const openUrl = p => { const u = urlAt(p); if (u) window.open(u, '_blank', 'noopener'); return !!u }
+		ed.ondblclick = e => openUrl(cellAt(e))
+
 		// ---- cursor and text editing ----
-		ed.onclick = e => { clearTimeout(noteTimer); note = ''; cur = cellAt(e); ed.focus(); const li = headAt(cur); li >= 0 ? flip(li) : render() }
+		// The caret is a real <input>, so touch devices raise their virtual keyboard. Desktop keys arrive in onkeydown (which cancels the
+		// input); virtual keyboards send beforeinput / composition events instead. The input always holds one space so Backspace has something to delete.
+		const setCh = (p, ch) => {
+			const bx = innermost(p); if (!bx) return false
+			const lines = bx.text.split('\n'), i = p.row - bx.range[0].row - 1, j = p.col - bx.range[0].col - 1
+			while (lines.length <= i) lines.push('')
+			lines[i] = lines[i].padEnd(j + 1).slice(0, j) + ch + lines[i].slice(j + 1)
+			const m = structuredClone(M); m.boxes[M.boxes.indexOf(bx)].text = lines.join('\n'); commit(m); return true
+		}
+		const typeChar = ch => { if (!innermost(cur)) return say('text must be inside a box'); if (setCh(cur, ch)) cur = { ...cur, col: cur.col + 1 }; render() }
+		const backspace = () => { cur = { ...cur, col: Math.max(0, cur.col - 1) }; setCh(cur, ' '); render() }
+		const enter = () => { const b = innermost(cur); if (b) { cur = { row: cur.row + 1, col: b.range[0].col + 1 }; render() } }
+		const reset = () => { caret.value = ' '; caret.setSelectionRange(1, 1) }
+		let comp = null // IME composition in progress: {at: first cell, len: cells written so far}
+		const compWrite = s => {
+			for (let k = 0; k < Math.max(s.length, comp.len); k++) setCh({ row: comp.at.row, col: comp.at.col + k }, s[k] ?? ' ')
+			comp.len = s.length; cur = { row: comp.at.row, col: comp.at.col + s.length }; render()
+		}
+		caret.onfocus = reset
+		caret.onbeforeinput = e => {
+			if (e.isComposing) return // handled by the composition events below
+			e.preventDefault()
+			if (e.inputType === 'deleteContentBackward') backspace()
+			else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') enter()
+			else for (const ch of e.data ?? '') typeChar(ch)
+		}
+		// (composition events have no on<event> property, only addEventListener)
+		caret.addEventListener('compositionstart', () => { comp = { at: { ...cur }, len: 0 }; if (!innermost(cur)) say('text must be inside a box') })
+		caret.addEventListener('compositionupdate', e => comp && compWrite(e.data ?? ''))
+		caret.addEventListener('compositionend', e => { if (comp) compWrite(e.data ?? ''); comp = null; reset() })
+		ed.onclick = e => {
+			clearTimeout(noteTimer); note = ''
+			if ((e.ctrlKey || e.metaKey) && openUrl(cellAt(e))) return
+			cur = cellAt(e); caret.focus({ preventScroll: true }); const li = headAt(cur); li >= 0 ? flip(li) : render()
+		}
 		ed.onkeydown = e => {
+			if (e.isComposing) return
 			const mv = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key]
-			const b = innermost(cur), setCh = (p, ch) => {
-				const bx = innermost(p); if (!bx) return false
-				const lines = bx.text.split('\n'), i = p.row - bx.range[0].row - 1, j = p.col - bx.range[0].col - 1
-				while (lines.length <= i) lines.push('')
-				lines[i] = lines[i].padEnd(j + 1).slice(0, j) + ch + lines[i].slice(j + 1)
-				const m = structuredClone(M); m.boxes[M.boxes.indexOf(bx)].text = lines.join('\n'); commit(m); return true
-			}
 			if (mv) { cur = { row: Math.max(0, cur.row + mv[0]), col: Math.max(0, cur.col + mv[1]) }; render() }
-			else if (e.key === 'Enter' && b) { cur = { row: cur.row + 1, col: b.range[0].col + 1 }; render() }
-			else if (e.key === 'Backspace') { cur = { ...cur, col: Math.max(0, cur.col - 1) }; setCh(cur, ' '); render() }
+			else if (e.key === 'Enter' && innermost(cur)) enter()
+			else if (e.key === 'Backspace') backspace()
 			else if (e.key === 'Delete') del()
-			else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && b) { if (setCh(cur, e.key)) cur = { ...cur, col: cur.col + 1 }; render() }
-			else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) say('text must be inside a box') // printable key, cursor outside every box
+			else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) typeChar(e.key)
 			else if ((e.ctrlKey || e.metaKey) && e.key === 'z') return undo.onclick()
 			else if ((e.ctrlKey || e.metaKey) && e.key === 'p') navigator.clipboard.readText().then(paste, () => say('clipboard unavailable'))
 			else return
