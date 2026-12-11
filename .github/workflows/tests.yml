@@ -1,0 +1,44 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  cli:
+    name: CLI (QuickJS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QuickJS
+        run: sudo apt-get update && sudo apt-get install -y quickjs
+      - name: Run CLI tests
+        run: ./tests.sh
+
+  browser:
+    name: Browser (Chromium via Playwright)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Playwright + Chromium
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+      # localStorage require http://
+      - name: Serve index.html
+        run: |
+          python3 -m http.server 8765 &
+          for i in $(seq 30); do curl -sf http://localhost:8765/index.html >/dev/null && break; sleep 1; done
+      - name: Run browser tests
+        working-directory: e2e
+        env:
+          ASCIIBOX_URL: http://localhost:8765/index.html
+        run: |
+          fail=0
+          for t in six.py reg.py corner_link_share_font.py; do
+            echo "::group::$t"; python3 "$t" || fail=1; echo "::endgroup::"
+          done
+          exit $fail

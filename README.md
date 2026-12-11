@@ -4,7 +4,7 @@ View, Edit and Check ASCII-based diagram
 
 ```
 +---------------------------------------------------------+
-| asciibox architecture overview                           |
+| asciibox architecture overview                          |
 |                                                         |
 |    +---------+   +--------+   +--------+                |
 |    | browser |   | VSCode |   |  CLI   |                |
