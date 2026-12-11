@@ -1,11 +1,11 @@
 /*
 <nav>
-	<button id=opn>open</button><button id=save>save</button><button id=cp>copy</button>
-	<button id=undo>undo</button><button id=flush>flush</button><button id=glyphs>glyphs</button>
-	<a href="https://github.com/yne/asciibox" target="_blank">git</a>
+	<button id=opn>open</button><button id=save>save</button><button id=cp>copy</button><button id=undo>undo</button><button id=flush>flush</button>
+	<label title="custom font for + | -"><input type=checkbox id=glyphs checked>boxy.woff</label>
+	<a id=share href="#">share</a>
 	<input id=f type=file hidden><span id=st></span>
 </nav>
-<pre id=ed tabindex=0 draggable=true><div id=caret></div><span id=out></span></pre>
+<pre id=ed tabindex=0 draggable=true><input id=caret autocapitalize=off autocomplete=off autocorrect=off spellcheck=false><span id=out></span></pre>
 <style>
 	body {
 		font-size: 0;
@@ -29,6 +29,10 @@
 		cursor: crosshair
 	}
 
+	nav a {
+		padding: 0 6px
+	}
+
 	#caret {
 		position: absolute;
 		width: 1ch;
@@ -48,8 +52,11 @@
 
 	#st {
 		position: fixed;
-		display: block;
+		left: 0;
+		right: 0;
 		bottom: 0;
+		background: Canvas;
+		pointer-events: none
 	}
 
 	@keyframes b {
@@ -63,7 +70,7 @@
 	//
 	// Format
 	//   box   : closed rectangle of + - |, may be nested; inner text is free
-	//   link  : path of - and | , 'o' at each elbow, head char v > < ^ ; the tail touches
+	//   link  : path of - and | , 'o' at each elbow, head char v < > ^ ; the tail touches
 	//           a box border, the head touches another one and points at it.
 	//           Crossings: '|' is drawn over '-'.
 	//
@@ -357,17 +364,17 @@
 	})()
 
 	// asciibox-cli.mjs - QuickJS wrapper around libasciibox
-	// qjs asciibox.html parse [FILE] # ascii -> JSON -> dump {errors,boxes,links}
-	// qjs asciibox.html check [FILE] # ascii -> JSON -> exit {errors}
-	// qjs asciibox.html lint  [FILE] # ascii -> JSON -> ascii
-	// qjs asciibox.html draw  [FILE] # JSON  -> ascii
+	//   qjs asciibox-cli.mjs parse [file]   ascii -> JSON {boxes,links,errors}   (exit 1 if errors)
+	//   qjs asciibox-cli.mjs draw  [file]   JSON {boxes,links} -> ascii
+	//   qjs asciibox-cli.mjs fmt   [file]   ascii -> parse -> draw (normalise)   (exit 1 if errors)
+	//   qjs asciibox-cli.mjs check [file]   print errors only                    (exit 1 if errors)
 	// no file (or "-") reads stdin.
 	//import { parse, draw } from './libasciibox.mjs'
 	if ("scriptArgs" in globalThis) {
 		const std = await import('std');
 		const die = (msg, code = 1) => { std.err.puts(msg + '\n'); std.exit(code) }
 		const [cmd, file] = scriptArgs.slice(1)
-		const usage = 'usage: qjs asciibox-cli.mjs parse|draw|lint|check [file]'
+		const usage = 'usage: qjs asciibox-cli.mjs parse|draw|fmt|check [file]'
 		if (!cmd) die(usage, 2)
 		const input = !file || file === '-' ? std.in.readAsString() : std.loadFile(file)
 		const errs = e => e.map(x => `${x.at.row + 1}:${x.at.col + 1}: ${x.reason}`).join('\n')
@@ -382,7 +389,7 @@
 			let m
 			try { m = JSON.parse(input) } catch (e) { die('invalid JSON: ' + e.message, 2) }
 			std.out.puts(draw({ boxes: m.boxes || [], links: m.links || [] }) + '\n')
-		} else if (cmd == 'lint') {
+		} else if (cmd == 'fmt') {
 			const m = parse(input)
 			if (m.errors.length) die(errs(m.errors))
 			std.out.puts(draw(m) + '\n')
@@ -397,22 +404,45 @@
 		const LH = 20, D = { '>': [0, 1], '<': [0, -1], v: [1, 0], '^': [-1, 0] }
 		const KEY = 'asciibox.diagram'
 		const stored = (() => { try { return localStorage.getItem(KEY) } catch { return null } })() // null: never saved (or storage blocked)
-		let text = stored ?? `
-+--------------------------------+
-|       ASCIIBOX EDITOR          |
-|================================|
-| drag on canvas: create new box |
-| drag box top border:  move box |
-| drag box corner:    resize box |    +-----------------------------------+
-| drag box border:      new link |--->| TOUCH DEVICE LIMITATIONS          |
-| drag arrow edge:     move link |    |===================================|
-| click arrow head:    swap link |    | focus then longpress-drag to drag |
-| click:               set focus |    +-----------------------------------+
-| double-click:    open text URL |
-| ctrl click:      open text URL |
-| [A-z0-9]:  write text at focus |
-| [DELETE]:  rm focused link/box |
-+--------------------------------+
+		// ---- shareable links: #gzip:<base64url(gzip(diagram))> is shown instead of the stored/welcome diagram, and dropped from the URL on the first edit ----
+		const GZ = '#gzip:'
+		const gz = async (bytes, S) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new S('gzip'))).arrayBuffer())
+		const toB64 = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') }
+		const fromB64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
+		const fromHash = async () => { // null: no such hash, undefined: unreadable one
+			if (!location.hash.startsWith(GZ)) return null
+			try { return new TextDecoder().decode(await gz(fromB64(location.hash.slice(GZ.length)), DecompressionStream)) } catch { }
+		}
+		const hashText = await fromHash()
+		let text = hashText || stored || `
+
+  +--------------------------------+
+  |    AsciiBox Editor Usage       |
+  |------------- BOX --------------|
+  | drag on canvas:        new box |
+  | drag box corner:    resize box |    +--------------------------------+
+  | drag box top border:  move box |    | HOW TO "DRAG" ON TOUCH DEVICE  |
+  | dbl-click top border: copy box |    |--------------------------------|
+  | dbl-click T-R corner:  del box |--->| set focus, then longpress-drag |
+  |------------- LINK -------------|    +--------------------------------+
+  | drag box border:      new link |
+  | drag arrow edge:     move link |    +--------------------------------+
+  | click arrow head:    swap link |    | External Links                 |
+  | dbl-click edge:       del link |    |------------------------------- |
+  |------------- TEXT -------------|    | https://asciiflow.com/         |
+  | dbl-click on canvas:      past |    | https://app.asciidiagram.com/  |
+  | dbl-click url:        open URL |    | https://asciilogic.com/        |
+  | ctrl-click url:       open URL |    | https://textik.com/            |
+  | click:              move focus |    | https://asciip.dev/            |
+  | [A-z0-9]:           write text |    | https://asciidiagrams.com/     |
+  | [DEL|BKSP]:     delete focused |    +--------------------------------+
+  +--------------------------------+                    ^
+  +-----------------------------------+                 |
+  | AsciiBox Links (db-click to open) |                 |
+  |-----------------------------------|                 |
+  | https://github.com/yne/asciibox   |-----------------o
+  | https://yne.fr/asciibox           |
+  +-----------------------------------+
 
 `
 		let M = parse(text), cur = { row: 1, col: 3 }, hist = [], op = null
@@ -428,8 +458,8 @@
 			const fs = parseFloat(getComputedStyle(ed).fontSize), gs = document.createElement('style')
 			gs.textContent = `@font-face{font-family:abox;src:url(data:font/woff;base64,${GLYPHS}) format("woff");unicode-range:U+2B,U+2D,U+3C,U+3E,U+7C;size-adjust:${(CW / (.6 * fs) * 100).toFixed(2)}%}#ed.gl{font-family:abox,monospace}`
 			document.head.append(gs)
-			const setGlyphs = on => { ed.classList.toggle('gl', on); glyphs.style.fontWeight = on ? 'bold' : ''; try { localStorage.setItem('asciibox.glyphs', on ? '1' : '0') } catch { } }
-			glyphs.onclick = () => setGlyphs(!ed.classList.contains('gl'))
+			const setGlyphs = on => { ed.classList.toggle('gl', on); glyphs.checked = on; try { localStorage.setItem('asciibox.glyphs', on ? '1' : '0') } catch { } }
+			glyphs.onchange = () => setGlyphs(glyphs.checked)
 			setGlyphs((() => { try { return localStorage.getItem('asciibox.glyphs') !== '0' } catch { return true } })())
 		}
 		const cellAt = e => {
@@ -541,8 +571,11 @@
 			why = ''
 			const m = structuredClone(M)
 			if (op.k === 'rect') {
-				const a = op.anchor, t = { row: Math.min(a.row, p.row), col: Math.min(a.col, p.col) }, z = { row: Math.max(a.row, p.row), col: Math.max(a.col, p.col) }
-				if (z.row - t.row < 2 || z.col - t.col < 2) return no('a box needs at least 3\u00d73 cells')
+				// a drag shorter than 3 cells still gives the smallest box (3x3), growing in the direction of the drag (down/right when there is none)
+				const a = op.anchor, span = (u, v) => v >= u ? [u, Math.max(v, u + 2)] : [Math.min(v, u - 2), u]
+				const [r0, r1] = span(a.row, p.row), [c0, c1] = span(a.col, p.col)
+				if (r0 < 0 || c0 < 0) return no('no room for a box on that side of the start point')
+				const t = { row: r0, col: c0 }, z = { row: r1, col: c1 }
 				if (op.i < 0) m.boxes.push({ range: [t, z], text: '' })
 				else { const E = m.links.map(l => ends(m, l)); m.boxes[op.i].range = [t, z]; rewire(m, E, new Set([op.i])) }
 			} else if (op.k === 'move') {
@@ -585,9 +618,11 @@
 			st.style.color = note ? '#b00' : ''
 		}
 		function setText(t, push = true) {
-			if (push) hist.push(text); text = t; M = parse(t); render()
+			if (push) hist.push(text); text = t; M = parse(t); render(); shareHref()
 			try { localStorage.setItem(KEY, t) } catch { }
+			if (location.hash.startsWith(GZ)) history.replaceState(null, '', location.href.split('#')[0]) // edited: the link no longer describes the diagram
 		}
+		addEventListener('hashchange', async () => { const t = await fromHash(); if (t != null) { hist.push(text); text = t; M = parse(t); render(); shareHref() } })
 		function commit(m) {
 			const t = draw(m), p = parse(t)
 			if (p.errors.length > M.errors.length || p.boxes.length !== m.boxes.length || p.links.length !== m.links.length) { say('rejected: ' + (p.errors[0]?.reason || 'overlap'), 2500); return }
@@ -660,7 +695,21 @@
 			for (const m of line.matchAll(/[a-z][\w+.-]*:\/\/[^\s|]+/gi)) if (j >= m.index && j < m.index + m[0].length) return m[0]
 		}
 		const openUrl = p => { const u = urlAt(p); if (u) window.open(u, '_blank', 'noopener'); return !!u }
-		ed.ondblclick = e => openUrl(cellAt(e))
+		ed.ondblclick = e => {
+			const p = cellAt(e), h = hit(p)
+			if (openUrl(p)) return                               // a URL: open it
+			if (h && h.corner && p.row === h.t.row && p.col === h.z.col) { cur = p; typing = false; del(); return } // top-right corner: delete the box
+			if (h && h.top && !h.corner) return copyBox(h.i)     // a box's top border: copy that box
+			if (!h && M.links.some(l => cells(l).some(c => c.row === p.row && c.col === p.col))) { cur = p; typing = false; del(); return } // a link: delete it
+			if (!h) navigator.clipboard.readText().then(paste, () => say('clipboard unavailable')) // empty canvas: paste at the cursor (set by the first click)
+		}
+		// copy a box with everything inside it (nested boxes, and the links between them), as a diagram whose top-left corner is the box's
+		function copyBox(i) {
+			const b = M.boxes[i], ids = new Set(M.boxes.flatMap((o, j) => j === i || within(o, b) ? [j] : [])), E = M.links.map(l => ends(M, l))
+			const mv = c => ({ row: c.row - b.range[0].row, col: c.col - b.range[0].col })
+			const sub = { boxes: [...ids].map(j => ({ ...M.boxes[j], range: M.boxes[j].range.map(mv) })), links: M.links.flatMap((l, k) => E[k].every(x => ids.has(x.i)) ? [{ ...l, coords: l.coords.map(mv) }] : []) }
+			navigator.clipboard.writeText(draw(sub) + '\n').then(() => say(`copied box (${sub.boxes.length} box${sub.boxes.length > 1 ? 'es' : ''}, ${sub.links.length} link${sub.links.length === 1 ? '' : 's'})`, 2000), () => say('clipboard unavailable'))
+		}
 
 		// ---- cursor and text editing ----
 		// The caret is a real <input>, so touch devices raise their virtual keyboard. Desktop keys arrive in onkeydown (which cancels the
@@ -672,9 +721,11 @@
 			lines[i] = lines[i].padEnd(j + 1).slice(0, j) + ch + lines[i].slice(j + 1)
 			const m = structuredClone(M); m.boxes[M.boxes.indexOf(bx)].text = lines.join('\n'); commit(m); return true
 		}
-		const typeChar = ch => { if (!innermost(cur)) return say('text must be inside a box'); if (setCh(cur, ch)) cur = { ...cur, col: cur.col + 1 }; render() }
-		const backspace = () => { cur = { ...cur, col: Math.max(0, cur.col - 1) }; setCh(cur, ' '); render() }
-		const enter = () => { const b = innermost(cur); if (b) { cur = { row: cur.row + 1, col: b.range[0].col + 1 }; render() } }
+		let typing = false // true right after text editing: then Backspace only erases text (the cursor may sit on a box border at the end of a line)
+		const typeChar = ch => { typing = true; if (!innermost(cur)) return say('text must be inside a box'); if (setCh(cur, ch)) cur = { ...cur, col: cur.col + 1 }; render() }
+		const backspace = () => { typing = true; cur = { ...cur, col: Math.max(0, cur.col - 1) }; setCh(cur, ' '); render() }
+		const enter = () => { typing = true; const b = innermost(cur); if (b) { cur = { row: cur.row + 1, col: b.range[0].col + 1 }; render() } }
+		const eraseBack = () => { if (typing || !del()) backspace() } // like Delete on a focused box/link, else erase the previous character
 		const reset = () => { caret.value = ' '; caret.setSelectionRange(1, 1) }
 		let comp = null // IME composition in progress: {at: first cell, len: cells written so far}
 		const compWrite = s => {
@@ -685,7 +736,7 @@
 		caret.onbeforeinput = e => {
 			if (e.isComposing) return // handled by the composition events below
 			e.preventDefault()
-			if (e.inputType === 'deleteContentBackward') backspace()
+			if (e.inputType === 'deleteContentBackward') eraseBack()
 			else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') enter()
 			else for (const ch of e.data ?? '') typeChar(ch)
 		}
@@ -696,14 +747,14 @@
 		ed.onclick = e => {
 			clearTimeout(noteTimer); note = ''
 			if ((e.ctrlKey || e.metaKey) && openUrl(cellAt(e))) return
-			cur = cellAt(e); caret.focus({ preventScroll: true }); const li = headAt(cur); li >= 0 ? flip(li) : render()
+			typing = false; cur = cellAt(e); caret.focus({ preventScroll: true }); const li = headAt(cur); li >= 0 ? flip(li) : render()
 		}
 		ed.onkeydown = e => {
 			if (e.isComposing) return
 			const mv = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key]
-			if (mv) { cur = { row: Math.max(0, cur.row + mv[0]), col: Math.max(0, cur.col + mv[1]) }; render() }
+			if (mv) { typing = false; cur = { row: Math.max(0, cur.row + mv[0]), col: Math.max(0, cur.col + mv[1]) }; render() }
 			else if (e.key === 'Enter' && innermost(cur)) enter()
-			else if (e.key === 'Backspace') backspace()
+			else if (e.key === 'Backspace') eraseBack()
 			else if (e.key === 'Delete') del()
 			else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) typeChar(e.key)
 			else if ((e.ctrlKey || e.metaKey) && e.key === 'z') return undo.onclick()
@@ -719,16 +770,17 @@
 				const gone = new Set([b, ...(all ? kids : [])])
 				m.links = m.links.filter((l, k) => !E[k].some(x => gone.has(m.boxes[x.i])))
 				m.boxes = m.boxes.filter(o => !gone.has(o))
-				return commit(m)
+				commit(m); return true
 			}
 			const k = m.links.findIndex(l => cells(l).some(c => c.row === cur.row && c.col === cur.col))
-			if (k >= 0) { m.links.splice(k, 1); commit(m) }
+			if (k >= 0) { m.links.splice(k, 1); commit(m); return true }
+			return false // nothing focused to delete
 		}
 
 		// ---- clipboard: copy the diagram text; paste a diagram with its top-left at the cursor ----
 		function paste(t) {
 			const c = parse(t)
-			if (c.errors.length || !c.boxes.length) { say('clipboard is not a valid diagram'); return }
+			if (c.errors.length || !c.boxes.length) return innermost(cur) ? pasteText(t) : say('not a diagram: put the cursor inside a box to paste text')
 			const pts = [...c.boxes.flatMap(b => b.range), ...c.links.flatMap(l => l.coords)]
 			const dr = cur.row - Math.min(...pts.map(p => p.row)), dc = cur.col - Math.min(...pts.map(p => p.col))
 			const mv = p => ({ row: p.row + dr, col: p.col + dc }), m = structuredClone(M)
@@ -736,6 +788,25 @@
 			m.links.push(...c.links.map(l => ({ ...l, coords: l.coords.map(mv) })))
 			commit(m)
 		}
+		// raw text goes into the box under the cursor (overwriting, like typing), clipped to the box
+		function pasteText(t) {
+			const b = innermost(cur), [T, Z] = b.range, m = structuredClone(M), box = m.boxes[M.boxes.indexOf(b)], lines = box.text.split('\n')
+			let r = cur.row, c = cur.col, clipped = false
+			for (const ch of t.replace(/\r/g, '').replace(/\n+$/, '').replace(/\t/g, '  ')) {
+				if (ch === '\n') { r++; c = T.col + 1; continue }
+				if (r < Z.row && c < Z.col) {
+					const i = r - T.row - 1, j = c - T.col - 1
+					while (lines.length <= i) lines.push('')
+					lines[i] = lines[i].padEnd(j + 1).slice(0, j) + ch + lines[i].slice(j + 1)
+				} else clipped = true
+				c++
+			}
+			box.text = lines.join('\n'); typing = true; cur = { row: Math.min(r, Z.row - 1), col: Math.min(c, Z.col - 1) }
+			commit(m); if (clipped) say('pasted, but the text was clipped to the box', 3000)
+		}
+		// share is a real link (right-click > copy link address, middle-click...): its href follows the diagram, a plain click copies it
+		const shareHref = async () => { const t = text, u = location.href.split('#')[0] + GZ + toB64(await gz(new TextEncoder().encode(t), CompressionStream)); if (t === text) share.href = u }
+		share.onclick = e => { e.preventDefault(); const url = share.href; navigator.clipboard.writeText(url).then(() => say(`share link copied (${url.length} chars)`, 3000), () => say('clipboard unavailable')) }
 		cp.onclick = () => navigator.clipboard.writeText(text + '\n').then(() => say('copied', 1500), () => say('clipboard unavailable'))
 		document.onpaste = e => { e.preventDefault(); paste(e.clipboardData.getData('text')) }
 
@@ -745,7 +816,8 @@
 		opn.onclick = () => f.click()
 		f.onchange = async () => { if (f.files[0]) load(await f.files[0].text()) }
 		save.onclick = () => Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text + '\n'])), download: 'diagram.txt' }).click()
-		render()
+		render(); shareHref()
+		if (hashText === undefined) say('unreadable #gzip: link, ignored', 4000)
 		document.head.innerHTML += (`<meta name=viewport content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 	<meta name="color-scheme" content="dark light">`)
 	} else {

@@ -2,22 +2,10 @@
 
 View, Edit and Check ASCII-based diagram
 
-## CONTEXT
-
-Avionic software artefacts (code, documents, tests...) shall:
-- be usable for the next 30 years
-- be reviewed or be the result of a formally proven transformation of a reviewed source
-
-to comply, asciibox:
-- use plain text as datamodel which also make it diff/merge friendly
-- has no datamodel transformation (WYSIWYG) so the data you review is the data you deliver
-- is an helper to edit such diagram faster than with a basic text editor so no formalization is needed
-
-## PREVIEW
-
 ```
 +---------------------------------------------------------+
-| asciibox architecture example                           |
+| asciibox architecture overview                           |
+|                                                         |
 |    +---------+   +--------+   +--------+                |
 |    | browser |   | VSCode |   |  CLI   |                |
 |    +---------+   +--------+   +--------+                |
@@ -31,6 +19,19 @@ to comply, asciibox:
 |            +--------+         +--------+                |
 +---------------------------------------------------------+
 ```
+
+## CONTEXT
+
+In Avionic software, all artefacts (code, documents, tests...) shall:
+- be usable for the next 30 years
+- be reviewed either
+  - as they final form (ex: review the ELF, not the .c), or 
+  - as they source form if transformation is formally proven (ex: compcert)
+
+To comply, asciibox is a format that:
+- use plain text as storage (which also make it diff/merge friendly)
+- use no transformation : the data you see/edit/review is the final form
+- comes with a WYSIWYG editor much easier to use than a regular text editor
 
 ## FORMAT
 
