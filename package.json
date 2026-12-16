@@ -1,0 +1,37 @@
+{
+  "name": "asciibox",
+  "displayName": "AsciiBox",
+  "description": "Edit ASCII box-and-arrow diagrams: in ```asciibox blocks of Markdown files, and in .asciibox / .txt files.",
+  "version": "0.1.0",
+  "publisher": "yne",
+  "repository": { "type": "git", "url": "https://github.com/yne/asciibox" },
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Visualization", "Other"],
+  "main": "./index.html",
+  "activationEvents": ["onLanguage:markdown"],
+  "contributes": {
+    "languages": [
+      { "id": "asciibox", "aliases": ["AsciiBox"], "extensions": [".asciibox"] }
+    ],
+    "customEditors": [
+      {
+        "viewType": "asciibox.editor",
+        "displayName": "AsciiBox Editor",
+        "selector": [{ "filenamePattern": "*.asciibox" }],
+        "priority": "default"
+      },
+      {
+        "viewType": "asciibox.txt",
+        "displayName": "AsciiBox Editor",
+        "selector": [{ "filenamePattern": "*.txt" }],
+        "priority": "option"
+      }
+    ],
+    "commands": [
+      { "command": "asciibox.editBlock", "title": "AsciiBox: Edit diagram" }
+    ],
+    "menus": {
+      "commandPalette": [{ "command": "asciibox.editBlock", "when": "false" }]
+    }
+  }
+}

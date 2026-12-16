@@ -1,11 +1,11 @@
 /*
 <nav>
-	<button id=opn>open</button><button id=save>save</button><button id=cp>copy</button><button id=undo>undo</button><button id=flush>flush</button>
-	<label title="custom font for + | -"><input type=checkbox id=glyphs checked>boxy.woff</label>
-	<a id=share href="#">share</a>
+	<button id=opn>open</button><button id=save>save</button><button id=cp>copy</button><a id=share href="#">share</a>
+	<button id=undo>undo</button><button id=flush>flush</button><label><input type=checkbox id=glyphs name=corner.woff checked>corner.woff</label>
 	<input id=f type=file hidden><span id=st></span>
 </nav>
 <pre id=ed tabindex=0 draggable=true><input id=caret autocapitalize=off autocomplete=off autocorrect=off spellcheck=false><span id=out></span></pre>
+<!-- #st (status line) is out of the layout flow, so a message never pushes the canvas down in the middle of a drag -->
 <style>
 	body {
 		font-size: 0;
@@ -70,7 +70,7 @@
 	//
 	// Format
 	//   box   : closed rectangle of + - |, may be nested; inner text is free
-	//   link  : path of - and | , 'o' at each elbow, head char v < > ^ ; the tail touches
+	//   link  : path of - and | , 'o' at each elbow, head char v > < ^ ; the tail touches
 	//           a box border, the head touches another one and points at it.
 	//           Crossings: '|' is drawn over '-'.
 	//
@@ -370,7 +370,7 @@
 	//   qjs asciibox-cli.mjs check [file]   print errors only                    (exit 1 if errors)
 	// no file (or "-") reads stdin.
 	//import { parse, draw } from './libasciibox.mjs'
-	if ("scriptArgs" in globalThis) {
+	if ("scriptArgs" in globalThis) (async () => {
 		const std = await import('std');
 		const die = (msg, code = 1) => { std.err.puts(msg + '\n'); std.exit(code) }
 		const [cmd, file] = scriptArgs.slice(1)
@@ -397,13 +397,16 @@
 			const m = parse(input)
 			if (m.errors.length) die(errs(m.errors))
 		} else die(usage, 2)
-	} else if (typeof document == "object") { // loaded as webview 
-		if (typeof acquireVsCodeApi === "function") {
-			//TODO: loaded as vscode webview => use onMessage / postMessage
-		}
+	})(); else if (typeof document == "object") (async () => { // browser page, or VS Code webview (then acquireVsCodeApi exists)
+		// inside a VS Code webview the text lives in the VS Code document: messages replace localStorage / #gzip: / file open+save
+		const vscode = typeof acquireVsCodeApi == "function" ? acquireVsCodeApi() : null
+		let readClip // pending clipboard read (webviews cannot use navigator.clipboard.readText: the extension host does it)
+		const clip = vscode
+			? { read: () => new Promise(r => { readClip = r; vscode.postMessage({ type: 'readClip' }) }), write: t => (vscode.postMessage({ type: 'writeClip', text: t }), Promise.resolve()) }
+			: { read: () => navigator.clipboard.readText(), write: t => navigator.clipboard.writeText(t) }
 		const LH = 20, D = { '>': [0, 1], '<': [0, -1], v: [1, 0], '^': [-1, 0] }
 		const KEY = 'asciibox.diagram'
-		const stored = (() => { try { return localStorage.getItem(KEY) } catch { return null } })() // null: never saved (or storage blocked)
+		const stored = vscode ? null : (() => { try { return localStorage.getItem(KEY) } catch { return null } })() // null: never saved (or storage blocked)
 		// ---- shareable links: #gzip:<base64url(gzip(diagram))> is shown instead of the stored/welcome diagram, and dropped from the URL on the first edit ----
 		const GZ = '#gzip:'
 		const gz = async (bytes, S) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new S('gzip'))).arrayBuffer())
@@ -413,37 +416,36 @@
 			if (!location.hash.startsWith(GZ)) return null
 			try { return new TextDecoder().decode(await gz(fromB64(location.hash.slice(GZ.length)), DecompressionStream)) } catch { }
 		}
-		const hashText = await fromHash()
-		let text = hashText || stored || `
-
-  +--------------------------------+
-  |    AsciiBox Editor Usage       |
-  |------------- BOX --------------|
-  | drag on canvas:        new box |
-  | drag box corner:    resize box |    +--------------------------------+
-  | drag box top border:  move box |    | HOW TO "DRAG" ON TOUCH DEVICE  |
-  | dbl-click top border: copy box |    |--------------------------------|
-  | dbl-click T-R corner:  del box |--->| set focus, then longpress-drag |
-  |------------- LINK -------------|    +--------------------------------+
+		const hashText = vscode ? null : await fromHash()
+		let text = vscode ? '' : hashText || stored || `
+  +--------------------------------+   +-----------------------------------+
+  |    AsciiBox Editor Usage       |   | AsciiBox Links (db-click to open) |
+  |------------- BOX --------------|   |-----------------------------------|
+  | drag on canvas:        new box |   | https://github.com/yne/asciibox   |
+  | drag box corner:    resize box |   | https://yne.fr/asciibox           |
+  | drag box top border:  move box |   +-----------------------------------+
+  | dbl-click T-R corner:  del box |
+  | dbl-click top border: copy box |
+  |------------- LINK -------------|
   | drag box border:      new link |
-  | drag arrow edge:     move link |    +--------------------------------+
-  | click arrow head:    swap link |    | External Links                 |
-  | dbl-click edge:       del link |    |------------------------------- |
-  |------------- TEXT -------------|    | https://asciiflow.com/         |
-  | dbl-click on canvas:      past |    | https://app.asciidiagram.com/  |
-  | dbl-click url:        open URL |    | https://asciilogic.com/        |
-  | ctrl-click url:       open URL |    | https://textik.com/            |
-  | click:              move focus |    | https://asciip.dev/            |
-  | [A-z0-9]:           write text |    | https://asciidiagrams.com/     |
-  | [DEL|BKSP]:     delete focused |    +--------------------------------+
-  +--------------------------------+                    ^
-  +-----------------------------------+                 |
-  | AsciiBox Links (db-click to open) |                 |
-  |-----------------------------------|                 |
-  | https://github.com/yne/asciibox   |-----------------o
-  | https://yne.fr/asciibox           |
-  +-----------------------------------+
-
+  | drag arrow edge:     move link |
+  | click arrow head:    swap link |
+  | dbl-click link:       del link |
+  |------------- TEXT -------------|
+  | dbl-click on canvas:      past |   
+  | dbl-click url:        open URL |   +----------------------------------+
+  | ctrl-click url:       open URL |   | External Links                   |
+  | click:              move focus |   |----------------------------------|
+  | [A-z0-9]:           write text |   | https://asciiflow.com/           |
+  | [DEL]:          delete focused |   | https://app.asciidiagram.com/    |
+  +--------------------------------+   | https://asciilogic.com/          |
+                                       | https://textik.com/              |
+  +--------------------------------+   | https://asciip.dev/              |
+  |    TOUCH DEVICE NOTICE         |   | https://asciidiagrams.com/       |
+  |--------------------------------|   +----------------------------------+
+  | use focus, then longpress-drag |
+  | to drag a box or edge          |
+  +--------------------------------+
 `
 		let M = parse(text), cur = { row: 1, col: 3 }, hist = [], op = null
 
@@ -618,7 +620,9 @@
 			st.style.color = note ? '#b00' : ''
 		}
 		function setText(t, push = true) {
-			if (push) hist.push(text); text = t; M = parse(t); render(); shareHref()
+			if (push) hist.push(text); text = t; M = parse(t); render()
+			if (vscode) return vscode.postMessage({ type: 'edit', text: t }) // the VS Code document is the storage
+			shareHref()
 			try { localStorage.setItem(KEY, t) } catch { }
 			if (location.hash.startsWith(GZ)) history.replaceState(null, '', location.href.split('#')[0]) // edited: the link no longer describes the diagram
 		}
@@ -694,21 +698,21 @@
 			const line = b.text.split('\n')[p.row - b.range[0].row - 1] ?? '', j = p.col - b.range[0].col - 1 // box text maps 1:1 onto canvas cells
 			for (const m of line.matchAll(/[a-z][\w+.-]*:\/\/[^\s|]+/gi)) if (j >= m.index && j < m.index + m[0].length) return m[0]
 		}
-		const openUrl = p => { const u = urlAt(p); if (u) window.open(u, '_blank', 'noopener'); return !!u }
+		const openUrl = p => { const u = urlAt(p); if (u) vscode ? vscode.postMessage({ type: 'open', url: u }) : window.open(u, '_blank', 'noopener'); return !!u }
 		ed.ondblclick = e => {
 			const p = cellAt(e), h = hit(p)
 			if (openUrl(p)) return                               // a URL: open it
 			if (h && h.corner && p.row === h.t.row && p.col === h.z.col) { cur = p; typing = false; del(); return } // top-right corner: delete the box
 			if (h && h.top && !h.corner) return copyBox(h.i)     // a box's top border: copy that box
 			if (!h && M.links.some(l => cells(l).some(c => c.row === p.row && c.col === p.col))) { cur = p; typing = false; del(); return } // a link: delete it
-			if (!h) navigator.clipboard.readText().then(paste, () => say('clipboard unavailable')) // empty canvas: paste at the cursor (set by the first click)
+			if (!h) clip.read().then(paste, () => say('clipboard unavailable')) // empty canvas: paste at the cursor (set by the first click)
 		}
 		// copy a box with everything inside it (nested boxes, and the links between them), as a diagram whose top-left corner is the box's
 		function copyBox(i) {
 			const b = M.boxes[i], ids = new Set(M.boxes.flatMap((o, j) => j === i || within(o, b) ? [j] : [])), E = M.links.map(l => ends(M, l))
 			const mv = c => ({ row: c.row - b.range[0].row, col: c.col - b.range[0].col })
 			const sub = { boxes: [...ids].map(j => ({ ...M.boxes[j], range: M.boxes[j].range.map(mv) })), links: M.links.flatMap((l, k) => E[k].every(x => ids.has(x.i)) ? [{ ...l, coords: l.coords.map(mv) }] : []) }
-			navigator.clipboard.writeText(draw(sub) + '\n').then(() => say(`copied box (${sub.boxes.length} box${sub.boxes.length > 1 ? 'es' : ''}, ${sub.links.length} link${sub.links.length === 1 ? '' : 's'})`, 2000), () => say('clipboard unavailable'))
+			clip.write(draw(sub) + '\n').then(() => say(`copied box (${sub.boxes.length} box${sub.boxes.length > 1 ? 'es' : ''}, ${sub.links.length} link${sub.links.length === 1 ? '' : 's'})`, 2000), () => say('clipboard unavailable'))
 		}
 
 		// ---- cursor and text editing ----
@@ -758,7 +762,7 @@
 			else if (e.key === 'Delete') del()
 			else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) typeChar(e.key)
 			else if ((e.ctrlKey || e.metaKey) && e.key === 'z') return undo.onclick()
-			else if ((e.ctrlKey || e.metaKey) && e.key === 'p') navigator.clipboard.readText().then(paste, () => say('clipboard unavailable'))
+			else if ((e.ctrlKey || e.metaKey) && e.key === 'p') clip.read().then(paste, () => say('clipboard unavailable'))
 			else return
 			e.preventDefault()
 		}
@@ -766,7 +770,7 @@
 			const m = structuredClone(M), i = m.boxes.findIndex(b => onEdge(b, cur))
 			if (i >= 0) {
 				const E = m.links.map(l => ends(m, l)), b = m.boxes[i], kids = m.boxes.filter(o => o !== b && within(o, b))
-				const all = kids.length && confirm(`Delete the ${kids.length} contained box(es) too?\nOK = delete them, Cancel = keep them`)
+				const all = kids.length && !vscode && confirm(`Delete the ${kids.length} contained box(es) too?\nOK = delete them, Cancel = keep them`)
 				const gone = new Set([b, ...(all ? kids : [])])
 				m.links = m.links.filter((l, k) => !E[k].some(x => gone.has(m.boxes[x.i])))
 				m.boxes = m.boxes.filter(o => !gone.has(o))
@@ -806,8 +810,8 @@
 		}
 		// share is a real link (right-click > copy link address, middle-click...): its href follows the diagram, a plain click copies it
 		const shareHref = async () => { const t = text, u = location.href.split('#')[0] + GZ + toB64(await gz(new TextEncoder().encode(t), CompressionStream)); if (t === text) share.href = u }
-		share.onclick = e => { e.preventDefault(); const url = share.href; navigator.clipboard.writeText(url).then(() => say(`share link copied (${url.length} chars)`, 3000), () => say('clipboard unavailable')) }
-		cp.onclick = () => navigator.clipboard.writeText(text + '\n').then(() => say('copied', 1500), () => say('clipboard unavailable'))
+		share.onclick = e => { e.preventDefault(); const url = share.href; clip.write(url).then(() => say(`share link copied (${url.length} chars)`, 3000), () => say('clipboard unavailable')) }
+		cp.onclick = () => clip.write(text + '\n').then(() => say('copied', 1500), () => say('clipboard unavailable'))
 		document.onpaste = e => { e.preventDefault(); paste(e.clipboardData.getData('text')) }
 
 		// ---- file + history ----
@@ -817,10 +821,114 @@
 		f.onchange = async () => { if (f.files[0]) load(await f.files[0].text()) }
 		save.onclick = () => Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text + '\n'])), download: 'diagram.txt' }).click()
 		render(); shareHref()
+		if (vscode) { // host -> webview: the document text (edits made in VS Code, undo/redo, other editors), and clipboard answers
+			for (const b of [opn, save, share]) b.hidden = true // VS Code owns open / save / share
+			addEventListener('message', e => {
+				const m = e.data
+				if (m.type === 'text' && m.text !== text) { text = m.text; M = parse(text); render() }
+				else if (m.type === 'clip' && readClip) { readClip(m.text); readClip = null }
+			})
+			vscode.postMessage({ type: 'ready' })
+		}
 		if (hashText === undefined) say('unreadable #gzip: link, ignored', 4000)
 		document.head.innerHTML += (`<meta name=viewport content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 	<meta name="color-scheme" content="dark light">`)
-	} else {
-		// TODO: Loaded as extension.js => declare vscode file + codelens for opening webview editor
+	})(); else {
+		// ---- loaded as extension.js: package.json "main" points at this very file, so the VS Code extension host require()s it ----
+		let vscode = null
+		try { vscode = require('vscode') } catch { }
+		if (vscode) {
+			const fs = require('fs'), path = require('path')
+			const FENCE = /^\s*```asciibox\s*$/, END = /^\s*```\s*$/ // a ```asciibox code block of a .md file
+			const norm = s => s.replace(/\r/g, '').replace(/\s+$/, '')   // same normalisation as the webview's load()
+			// the webview page is this very file (+ a CSP that only lets the page's own inline module script run)
+			const pageHtml = () => {
+				const nonce = require('crypto').randomBytes(16).toString('hex')
+				const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">`
+				return csp + fs.readFileSync(__filename, 'utf8').replace('<script type=module>', `<script type=module nonce="${nonce}">`)
+			}
+			// Keep one webview and one text source in sync. src = { get(): current text, set(text): write it (promise) }.
+			//   webview -> host : ready | edit {text} | readClip | writeClip {text} | open {url}
+			//   host -> webview : text {text} | clip {text}
+			// `sent` is the last text both sides agree on, so an edit is never echoed back.
+			const attach = (webview, src, subs) => {
+				let sent = null
+				const push = () => { const t = norm(src.get()); if (t !== sent) { sent = t; webview.postMessage({ type: 'text', text: t }) } }
+				subs.push(webview.onDidReceiveMessage(async m => {
+					if (m.type === 'ready') { sent = null; push() }
+					else if (m.type === 'edit' && typeof m.text === 'string') { if (m.text !== norm(src.get())) { sent = m.text; await src.set(m.text) } }
+					else if (m.type === 'readClip') webview.postMessage({ type: 'clip', text: await vscode.env.clipboard.readText() })
+					else if (m.type === 'writeClip') vscode.env.clipboard.writeText(String(m.text))
+					else if (m.type === 'open' && /^https?:\/\//i.test(m.url)) vscode.env.openExternal(vscode.Uri.parse(m.url)) // http(s) only: never a command: or file: link
+				}))
+				return push
+			}
+			const queue = () => { let q = Promise.resolve(); return job => q = q.then(job) } // edits are applied one after the other
+			const replace = (doc, range, text) => { const e = new vscode.WorkspaceEdit(); e.replace(doc.uri, range, text); return vscode.workspace.applyEdit(e) }
+
+			// ---- .asciibox / .txt : the whole file is the diagram ----
+			const editor = {
+				resolveCustomTextEditor(doc, panel) {
+					const subs = [], run = queue()
+					panel.webview.options = { enableScripts: true }
+					const push = attach(panel.webview, {
+						get: () => doc.getText(),
+						set: t => run(() => replace(doc, doc.validateRange(new vscode.Range(0, 0, doc.lineCount, 0)), t ? t + '\n' : ''))
+					}, subs)
+					subs.push(vscode.workspace.onDidChangeTextDocument(e => { if (e.document === doc) push() }))
+					panel.onDidDispose(() => subs.forEach(s => s.dispose()))
+					panel.webview.html = pageHtml()
+				}
+			}
+
+			// ---- ```asciibox blocks of a .md file ----
+			const findBlock = (doc, open) => { // {open, close}: line numbers of the opening and closing fences
+				if (open < 0 || open >= doc.lineCount || !FENCE.test(doc.lineAt(open).text)) return null
+				for (let close = open + 1; close < doc.lineCount; close++) if (END.test(doc.lineAt(close).text)) return { open, close }
+				return null
+			}
+			const lenses = {
+				provideCodeLenses(doc) {
+					const out = []
+					for (let i = 0; i < doc.lineCount; i++)
+						if (findBlock(doc, i)) out.push(new vscode.CodeLens(doc.lineAt(i).range, { title: '$(edit) Edit diagram', command: 'asciibox.editBlock', arguments: [doc.uri, i] }))
+					return out
+				}
+			}
+			const editBlock = async (uri, line) => {
+				const doc = await vscode.workspace.openTextDocument(uri)
+				if (!findBlock(doc, line)) return
+				const panel = vscode.window.createWebviewPanel('asciibox.block', `AsciiBox: ${path.basename(doc.fileName)}:${line + 1}`, vscode.ViewColumn.Beside, { enableScripts: true, retainContextWhenHidden: true })
+				const subs = [], run = queue(), eol = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n'
+				let at = line // opening fence: follows the block when lines are added or removed above it
+				const body = b => new vscode.Range(b.open + 1, 0, b.close, 0)
+				const push = attach(panel.webview, {
+					get: () => { const b = findBlock(doc, at); return b ? doc.getText(body(b)) : '' },
+					set: t => run(() => {
+						const b = findBlock(doc, at)
+						if (!b) return vscode.window.showWarningMessage('AsciiBox: the code block no longer exists')
+						return replace(doc, body(b), t ? t.split('\n').join(eol) + eol : '')
+					})
+				}, subs)
+				subs.push(vscode.workspace.onDidChangeTextDocument(e => {
+					if (e.document !== doc) return
+					for (const c of e.contentChanges) if (c.range.end.line < at) at += c.text.split('\n').length - 1 - (c.range.end.line - c.range.start.line)
+					push()
+				}))
+				panel.onDidDispose(() => subs.forEach(s => s.dispose()))
+				panel.webview.html = pageHtml()
+			}
+
+			exports.activate = ctx => {
+				const opts = { webviewOptions: { retainContextWhenHidden: true } }
+				ctx.subscriptions.push(
+					vscode.window.registerCustomEditorProvider('asciibox.editor', editor, opts), // *.asciibox
+					vscode.window.registerCustomEditorProvider('asciibox.txt', editor, opts),    // *.txt, opt-in ("Reopen Editor With...")
+					vscode.languages.registerCodeLensProvider({ language: 'markdown' }, lenses),
+					vscode.commands.registerCommand('asciibox.editBlock', editBlock))
+			}
+			exports.deactivate = () => { }
+			exports._test = { findBlock, pageHtml } // (for the test-suite)
+		}
 	}
 //</script>

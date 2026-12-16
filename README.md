@@ -2,7 +2,7 @@
 
 View, Edit and Check ASCII-based diagram
 
-```
+```asciibox
 +---------------------------------------------------------+
 | asciibox architecture overview                          |
 |                                                         |
@@ -58,6 +58,7 @@ qjs asciibox.html lint  [FILE] # ascii -> JSON -> ascii
 qjs asciibox.html draw  [FILE] # JSON  -> ascii
 ```
 
-## IDE USAGE
+## IDE (VSCODE) USAGE
 
-TODO: VSCode can edit asciibox with a webview of the editor 
+* add a "Edit diagram" lens above every closed ```` ```asciibox ```` fence in `.md` file which opens and keep synchronized the diagram between the graphic editor and the text editor.
+* **Custom editor** for `*.asciibox` (default) and `*.txt` (opt-in: "Reopen Editor With... > AsciiBox Editor"). The whole file is the diagram.
