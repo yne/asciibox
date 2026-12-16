@@ -38,6 +38,7 @@
 		width: 1ch;
 		height: 20px;
 		background: CanvasText;
+		opacity: .1;
 		color: transparent;
 		caret-color: transparent;
 		font: inherit;
@@ -47,6 +48,8 @@
 		pointer-events: none;
 		user-select: text;
 		-webkit-user-select: text;
+	}
+	#ed:focus-within #caret {
 		animation: b 1s steps(1) infinite
 	}
 
@@ -61,7 +64,7 @@
 
 	@keyframes b {
 		50% {
-			opacity: .5
+			opacity: .7
 		}
 	}
 </style>
